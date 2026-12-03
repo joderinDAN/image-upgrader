@@ -18,7 +18,7 @@ from .gelbooru import gelbooru_post as fetch_gelbooru_post
 from .hydrus import HydrusClient
 from .tags import Tag, danbooru_metadata
 
-USER_AGENT = "ImageUpgrader/0.3 (URL import)"
+USER_AGENT = "ImageUpgrader/0.2.1 (URL import)"
 DANBOORU_URL = "https://danbooru.donmai.us"
 DANBOORU_HOSTS = {"danbooru.donmai.us", "www.danbooru.donmai.us"}
 STATIC_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
