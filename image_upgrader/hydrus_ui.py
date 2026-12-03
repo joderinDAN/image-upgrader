@@ -60,6 +60,7 @@ def build_hydrus_settings(w):
     menu = w.more_menu.addMenu('Hydrus')
     w.hydrus_actions = {}
     for key, name, callback in (
+            ('url_import', '从网址导入…', w.open_url_import),
             ('selected', '同步选中图片（重新核对入库）', lambda: w.start_hydrus(selected=True)),
             ('all', '批量补同步已完成项目', w.start_hydrus),
             ('recheck', '重新核对入库（全部已完成项目）', lambda: w.start_hydrus(force=True)),
@@ -124,7 +125,8 @@ class HydrusController:
         if not hasattr(self, 'hydrus_actions'):
             return
         for key, action in self.hydrus_actions.items():
-            action.setEnabled(not busy and has_root and (key == 'records' or bool(self.hydrus_config.service_key))
+            action.setEnabled(not busy and (key == 'url_import' or has_root)
+                              and (key == 'records' or bool(self.hydrus_config.service_key))
                               and (key != 'selected' or self.current_picture() is not None))
 
     def refresh_hydrus_picture(self):
@@ -144,6 +146,20 @@ class HydrusController:
                 text = 'Hydrus：' + (row[1] if not fp or row[0] == fp else '图片已变化，需补同步')
                 self.hydrus_picture_status.setToolTip(row[2])
         self.hydrus_picture_status.setText(text)
+
+    def open_url_import(self):
+        if self.task_running():
+            self.note("请等待当前任务结束后再导入网址")
+            return
+        try:
+            self.hydrus_config.validate()
+            key = access_key(self.hydrus_config)
+        except Exception as exc:
+            self.note(str(exc) if isinstance(exc, ValueError) else "无法读取 Hydrus 访问 Key，请重新保存设置")
+            self.open_settings(3)
+            return
+        from .url_import_ui import UrlImportDialog
+        UrlImportDialog(self.hydrus_config, key, self).exec()
 
     def start_hydrus(self, checked=False, selected=False, failed=False, pending=False, force=False):
         if self.task_running() or not self.root:
