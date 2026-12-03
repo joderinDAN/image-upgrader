@@ -1146,9 +1146,9 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
                     raise
             else:
                 target, backup = replace_picture(picture, candidate, self.root, self.batch, allow_equal=True)
-            self.store.save(picture.path, picture.fingerprint, "已替换", candidate.source_url,
-                            f"{picture.width}×{picture.height}", f"{current.width}×{current.height}",
-                            str(target), str(backup))
+                self.store.save(picture.path, picture.fingerprint, "已替换", candidate.source_url,
+                                f"{picture.width}×{picture.height}", f"{current.width}×{current.height}",
+                                str(target), str(backup))
             row = self.files.currentRow()
             self.cleanup_candidates()
             self.pictures[row] = inspect_picture(target)
