@@ -273,6 +273,13 @@ class BatchTests(unittest.TestCase):
                                  {"https://www.pixiv.net/artworks/123": [self.assets / "large.png"]}, batch_id=batch)
         self.assertEqual(summary["counts"], {"已替换": 1})
 
+    def test_stored_options_ignore_unknown_future_fields(self):
+        from image_upgrader.batch import options_from_stored
+        options = options_from_stored({"similarity": 85, "future_flag": True})
+        self.assertEqual(options.similarity, 85)
+        self.assertFalse(options.write_tags)
+        self.assertTrue(options.local_pipeline)
+
     def test_multi_page_work_selects_matching_page_among_different_images(self):
         Image.new("RGB", (1200,800), "black").save(self.assets / "other.png")
         mapping = {"https://www.pixiv.net/artworks/123": [self.assets / "other.png", self.assets / "large.png"]}

@@ -5,7 +5,7 @@ import re
 import time
 from collections import Counter
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from threading import Event
 from urllib.parse import parse_qs, urlparse
@@ -30,6 +30,12 @@ class BatchOptions:
     query_interval: float = 8.0
     write_tags: bool = False
     local_pipeline: bool = True
+
+
+def options_from_stored(stored):
+    """Ignore fields written by a newer version so an older build can resume."""
+    allowed = {field.name for field in fields(BatchOptions)}
+    return BatchOptions(**{key: value for key, value in stored.items() if key in allowed})
 
 
 class BatchHalt(Exception):
@@ -386,7 +392,7 @@ class BatchRunner:
             if conflicts:
                 raise RuntimeError("有中断替换需要人工核对，保留原图和备份：" + "；".join(conflicts))
             if self.batch_id:
-                self.options = BatchOptions(**self.store.batch_options(self.batch_id))
+                self.options = options_from_stored(self.store.batch_options(self.batch_id))
                 if self.options.similarity == 90:
                     self.options = replace(self.options, similarity=80)
                     self.store.connection.execute("UPDATE batches SET options=? WHERE id=?", (encode(self.options), self.batch_id))
