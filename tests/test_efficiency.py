@@ -22,7 +22,7 @@ from image_upgrader.sources import SearchResult
 from image_upgrader.tag_store import TagStore,sidecar,read_lines
 from image_upgrader.tagger import TagRunner,collect_candidates
 from image_upgrader.tags import SourceMetadata,Tag,TagResult
-from image_upgrader.watch import StableDirectoryWatch
+from image_upgrader.watch import StableDirectoryWatch,WatchService
 from test_batch import scene,FakePool
 
 D='https://danbooru.donmai.us/posts/123'
@@ -320,6 +320,19 @@ class EfficiencyTests(unittest.TestCase):
             self.assertFalse(pipeline.assess(self.picture.path,self.base/'large.png').matched)
         finally:pipeline.close()
 
+    def test_unchanged_file_is_hashed_once_per_pipeline(self):
+        from image_upgrader import local_pipeline as module
+        pipeline=LocalPipeline(Metrics());calls=[]
+        original=module.fingerprint
+        def counted(path):calls.append(str(path));return original(path)
+        try:
+            with patch('image_upgrader.local_pipeline.fingerprint',side_effect=counted):
+                pipeline.assess(self.picture.path,self.base/'large.png')
+                pipeline.assess(self.picture.path,self.base/'large.png')
+        finally:pipeline.close()
+        self.assertEqual(calls.count(str(self.picture.path)),1)
+        self.assertEqual(calls.count(str(self.base/'large.png')),1)
+
     def test_metrics_resume_and_cache_rate_are_saved(self):
         first=self.run_batch()
         store=BatchStore(self.root)
@@ -361,6 +374,19 @@ class WatchTests(unittest.TestCase):
             (root/BACKUP_DIR).mkdir();(root/BACKUP_DIR/'original.png').write_bytes(b'data')
             watcher=StableDirectoryWatch(root)
             self.assertEqual(set(watcher.snapshot()),{str(root/'normal.png')})
+
+    def test_unexpected_poll_error_is_reported_and_loop_continues(self):
+        calls=[];errors=[]
+        service=WatchService(Path.cwd(),lambda items:None,errors.append)
+        def poll():
+            calls.append(1)
+            if len(calls)==1:raise ValueError('boom')
+            return []
+        def wait(seconds):return len(calls)>=2
+        with patch.object(service.watch,'poll',side_effect=poll),patch.object(service.stop_event,'wait',side_effect=wait):
+            service.run()
+        self.assertTrue(any('boom' in message for message in errors))
+        self.assertGreaterEqual(len(calls),2)
 
 
 class EfficiencyUITests(unittest.TestCase):

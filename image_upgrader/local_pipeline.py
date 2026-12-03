@@ -25,6 +25,7 @@ class LocalPipeline:
         self.metrics, self.enabled = metrics, enabled
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='image-local')
         self.jobs = OrderedDict()
+        self.fingerprints = {}
 
     def _compute(self, path):
         with self.metrics.measure('local_compute'):
@@ -32,13 +33,29 @@ class LocalPipeline:
                 return Features(original_ratio(image), imagehash.phash(image), imagehash.dhash(image),
                                 np.asarray(image.resize((128,128),Image.Resampling.LANCZOS),dtype=np.float32))
 
+    def _fingerprint(self, path):
+        # Size and mtime identify an unchanged file between comparisons; a real
+        # content change (as in playback or re-download) gets a fresh hash.
+        key = str(path)
+        try:
+            stat = path.stat()
+            signature = (stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            return fingerprint(path)
+        cached = self.fingerprints.get(key)
+        if cached and cached[0] == signature:
+            return cached[1]
+        value = fingerprint(path)
+        self.fingerprints[key] = (signature, value)
+        return value
+
     def prefetch(self, path):
         if not self.enabled:
             return
         self._job(path, only_if_room=True)
 
     def _job(self, path, only_if_room=False):
-        key = (str(path),fingerprint(path))
+        key = (str(path),self._fingerprint(path))
         if key in self.jobs:
             self.jobs.move_to_end(key)
             self.metrics.add('feature_hit',count=1)

@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -39,6 +41,16 @@ class CoreTests(unittest.TestCase):
         paths = [p.path.name for p in scan(self.root, lambda p, reason: skipped.append((p.name, reason)))]
         self.assertEqual(paths, ["normal.png"])
         self.assertTrue(any(name == "moving.webp" for name, _ in skipped))
+
+    @unittest.skipUnless(os.name == "nt", "Windows file attributes")
+    def test_scan_continues_when_entry_stat_fails(self):
+        skipped = []
+        def vanished(root, followlinks=False):
+            return iter([(str(self.root), ["gone-dir"], ["gone.png"])])
+        with patch("image_upgrader.core.os.walk", side_effect=vanished):
+            paths = list(scan(self.root, lambda path, reason: skipped.append((path.name, reason))))
+        self.assertEqual(paths, [])
+        self.assertEqual({name for name, _ in skipped}, {"gone-dir", "gone.png"})
 
     def test_replace_restore_and_changed_original(self):
         old_path = self.picture("old.png", (100, 100))

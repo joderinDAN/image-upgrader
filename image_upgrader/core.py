@@ -86,8 +86,17 @@ def scan(root: Path, on_skip: Callable[[Path, str], None] | None = None,
         kept = []
         for name in dirs:
             path = parent / name
-            hidden = os.name == "nt" and bool(path.stat().st_file_attributes & 2)
-            if name.startswith(".") or name == BACKUP_DIR or path.is_symlink() or hidden:
+            if name.startswith(".") or name == BACKUP_DIR or path.is_symlink():
+                if on_skip:
+                    on_skip(path, "备份、隐藏或链接目录")
+                continue
+            try:
+                hidden = os.name == "nt" and bool(path.stat().st_file_attributes & 2)
+            except OSError as exc:
+                if on_skip:
+                    on_skip(path, f"无法读取目录属性：{exc}")
+                continue
+            if hidden:
                 if on_skip:
                     on_skip(path, "备份、隐藏或链接目录")
             else:
@@ -101,7 +110,17 @@ def scan(root: Path, on_skip: Callable[[Path, str], None] | None = None,
             path = parent / name
             if path.suffix.lower() not in EXTENSIONS:
                 continue
-            if path.is_symlink() or name.startswith(".") or (os.name == "nt" and bool(path.stat().st_file_attributes & 2)):
+            if path.is_symlink() or name.startswith("."):
+                if on_skip:
+                    on_skip(path, "隐藏或链接文件")
+                continue
+            try:
+                hidden = os.name == "nt" and bool(path.stat().st_file_attributes & 2)
+            except OSError as exc:
+                if on_skip:
+                    on_skip(path, f"无法读取文件属性：{exc}")
+                continue
+            if hidden:
                 if on_skip:
                     on_skip(path, "隐藏或链接文件")
                 continue

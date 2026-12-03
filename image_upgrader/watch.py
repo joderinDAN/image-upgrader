@@ -73,8 +73,9 @@ class WatchService:
                 if self.stop_event.is_set():return
                 if ready:
                     self.emit(ready)
-            except OSError:
-                if not self.stop_event.is_set():self.error('目录监控暂时无法读取目录，将稍后重试')
+            except Exception as exc:
+                # A watcher failure must not silently kill the background thread.
+                if not self.stop_event.is_set():self.error(f'目录监控暂时失败，将稍后重试：{exc}')
 
     def close(self):
         self.stop_event.set()
