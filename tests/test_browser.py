@@ -31,7 +31,7 @@ class BrowserSelectionTests(unittest.TestCase):
             page = Mock()
             page.is_closed.side_effect = [False, True]
             context = Mock(pages=[page])
-            with patch("image_upgrader.sources.sync_playwright") as sync, patch(
+            with patch("image_upgrader.sources.sync_playwright"), patch(
                 "image_upgrader.sources._launch_site_browser", return_value=context
             ):
                 open_login("Pixiv", Path(directory))

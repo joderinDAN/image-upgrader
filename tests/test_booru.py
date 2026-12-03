@@ -7,9 +7,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
-from PIL import Image
 
-from image_upgrader.batch import BatchRunner, canonical_url, qualified_sources
+from image_upgrader.batch import BatchRunner, canonical_url
 from image_upgrader.booru import normalize_booru_url
 from image_upgrader.core import inspect_picture, import_candidate
 from image_upgrader.iqdb import parse_results

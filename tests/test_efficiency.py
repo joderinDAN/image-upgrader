@@ -1,4 +1,3 @@
-import json
 import os
 import shutil
 import tempfile
@@ -18,7 +17,7 @@ from image_upgrader.efficiency import Metrics,SharedCache,shared_root
 from image_upgrader.local_pipeline import LocalPipeline
 from image_upgrader.matching import assess
 from image_upgrader.retry import RetrySpec,classify
-from image_upgrader.saucenao import SauceNAOKeyPool,SearchOutcome
+from image_upgrader.saucenao import SearchOutcome
 from image_upgrader.sources import SearchResult
 from image_upgrader.tag_store import TagStore,sidecar,read_lines
 from image_upgrader.tagger import TagRunner,collect_candidates
@@ -458,7 +457,6 @@ class EfficiencyUITests(unittest.TestCase):
 
     def test_actual_worker_consumes_watch_queue_and_updates_metrics_on_gui_thread(self):
         from PySide6.QtCore import QEventLoop,QTimer
-        from image_upgrader.app import Window
         threads=[]
         owner=threading.get_ident()
         class Sessions:

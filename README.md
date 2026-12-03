@@ -47,7 +47,7 @@ $env:NO_PROXY = '*'
 Remove-Item Env:NO_PROXY
 ```
 
-安装开发依赖 `pip install -r requirements-dev.txt` 后，运行 `.venv\Scripts\python.exe -m pytest -q`（或 `python -m unittest discover -s tests -v`）检查本地图片处理逻辑。测试使用模拟网站与临时目录，不访问真实站点，也不消耗查询额度。推送到 GitHub 后，`.github/workflows/tests.yml` 会在 Windows 上以 Python 3.10 和 3.12 自动运行同一套测试。应用使用网站时仍按系统网络设置访问，不需要保留上述环境变量。
+安装开发依赖 `pip install -r requirements-dev.txt` 后，运行 `.venv\Scripts\python.exe -m pytest -q`（或 `python -m unittest discover -s tests -v`）检查本地图片处理逻辑，提交前可运行 `.venv\Scripts\python.exe -m ruff check .` 做静态检查。测试使用模拟网站与临时目录，不访问真实站点，也不消耗查询额度。推送到 GitHub 后，`.github/workflows/tests.yml` 会在 Windows 上以 Python 3.10 和 3.12 自动执行 ruff 检查和同一套测试。应用使用网站时仍按系统网络设置访问，不需要保留上述环境变量。
 
 ### BAT 安装提示 SSLEOFError / 找不到 PySide6（v0.1.24）
 

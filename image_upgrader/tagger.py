@@ -3,14 +3,13 @@ from __future__ import annotations
 import errno
 from collections import Counter
 from dataclasses import asdict, replace
-from pathlib import Path
 
 from .batch import BatchHalt, BatchRunner, qualified_sources, safe_reason
-from .batch_store import candidate_from, encode
-from .core import BACKUP_DIR, fingerprint, inspect_picture, scan
+from .batch_store import candidate_from
+from .core import BACKUP_DIR, fingerprint, inspect_picture
 from .matching import assess
 from .sources import DanbooruTemporarilyUnavailable, metadata_cache_key, platform_for
-from .tag_store import TAG_PENDING, TagStore, decode_result
+from .tag_store import TAG_PENDING, TagStore
 from .tags import TAG_SOURCE_PRIORITY, SourceMetadata, Tag, TagOptions, TagResult
 from .retry import RetrySpec
 

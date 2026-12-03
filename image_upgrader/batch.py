@@ -11,7 +11,7 @@ from threading import Event
 from urllib.parse import parse_qs, urlparse
 
 from .batch_store import BatchItemResult, BatchStore, PENDING_STATUSES, candidate_from, encode
-from .core import BACKUP_DIR, EXTENSIONS, Candidate, Picture, fingerprint, inspect_picture
+from .core import BACKUP_DIR, EXTENSIONS, Picture, fingerprint, inspect_picture
 from .folder_progress import scan_with_progress
 from .matching import choose_candidate
 from .saucenao import SearchOutcome

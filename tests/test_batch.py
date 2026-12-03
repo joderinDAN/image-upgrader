@@ -1,4 +1,3 @@
-import json
 import shutil
 import tempfile
 import unittest
@@ -303,7 +302,7 @@ class BatchTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication, QMessageBox
         from image_upgrader.app import Window
-        app = QApplication.instance() or QApplication([])
+        app = QApplication.instance() or QApplication([])  # noqa: F841 - keeps the Qt application alive
         with patch("image_upgrader.app.get_api_key", return_value=""):
             window = Window()
         self.window = window
@@ -408,7 +407,7 @@ class BatchTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
         from PySide6.QtWidgets import QApplication,QMessageBox
         from image_upgrader.app import Window
-        app=QApplication.instance() or QApplication([])
+        app=QApplication.instance() or QApplication([])  # noqa: F841 - keeps the Qt application alive
         old=inspect_picture(self.root / "local.png")
         scene().save(self.assets / "large.jpg",quality=95)
         store=BatchStore(self.root)
@@ -433,7 +432,7 @@ class BatchTests(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
         from PySide6.QtWidgets import QApplication
         from image_upgrader.app import Window
-        app=QApplication.instance() or QApplication([])
+        app=QApplication.instance() or QApplication([])  # noqa: F841 - keeps the Qt application alive
         with patch("image_upgrader.app.get_api_key",return_value=""):
             window=Window()
         self.window=window

@@ -1,7 +1,6 @@
 """Import a read-only snapshot of old progress by exact image content, not file name."""
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sqlite3
