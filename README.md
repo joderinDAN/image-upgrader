@@ -5,6 +5,7 @@ Windows 桌面程序，用于批量或逐张查找图片原始来源，用同一
 - 支持 JPEG、PNG、WebP 静态图片，单图最多 3 亿像素。
 - 来源站点：SauceNAO（每日额度用尽自动切换 IQDB）、X、Pixiv、Bilibili、Danbooru、Gelbooru、yande.re、Konachan。
 - 自动与手动替换都始终备份原图；替换和查重删除均可从程序内恢复。
+- 可从 Danbooru / Gelbooru 作品网址直接导入图片与标签到 Hydrus。
 - 需要 64 位 Python 3.10 或更新版本；Windows 10/11。
 
 ## 安装
@@ -78,6 +79,7 @@ python main.py
 3. 打开本程序 **设置 → Hydrus**，填写本机地址与访问 Key，点击“测试连接并读取标签服务”；选择目标**本地标签服务**后保存。
 4. 需要自动同步时勾选“处理完成后自动同步到 Hydrus”；也可在 **更多 → Hydrus** 手动同步选中图片或批量补同步。
 5. 同步要求图片已有非空且已保存的标签；缺标签的图片会显示“已入库待标签”，补标签后可继续同步。
+6. 从网址导入：在“更多 → Hydrus → 从网址导入…”中每行粘贴一个 Danbooru `/posts/编号`、Gelbooru 作品页或 MD5 链接，点击开始。程序临时下载原图、读取标准分类标签并导入 Hydrus；图片已存在时只追加标签和来源网址，文件导入后删除。无账号时公开接口可能受站点验证限制，建议先配置 Danbooru / Gelbooru 账号。
 
 Hydrus 必须在本机运行；Key 仅保存在 Windows 凭据管理器。完整说明见 [功能清单.md](功能清单.md)。
 
