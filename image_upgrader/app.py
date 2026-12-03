@@ -2,47 +2,36 @@ from __future__ import annotations
 
 import os
 import json
-import re
 from math import gcd
 from collections import Counter, OrderedDict
-from dataclasses import asdict,replace
+from dataclasses import replace
 import shutil
-import sqlite3
 import sys
 import threading
-import time
 import uuid
 import webbrowser
 from pathlib import Path
 
 from PIL import ImageQt
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot, Qt
+from PySide6.QtCore import QThread, QTimer, Signal, Slot, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QAbstractItemView, QDialog, QHeaderView, QInputDialog, QSplitter, QTableWidget, QTableWidgetItem,
-    QTextEdit, QVBoxLayout, QWidget, QCheckBox, QTabWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QMainWindow, QMessageBox, QDialog, QTableWidgetItem)
 
-from .core import EXTENSIONS, Candidate, Picture, ProgressStore, import_candidate, inspect_picture, is_upgrade, replace_picture, restore_picture
-from .sources import LOGIN_URLS, SearchResult, display_sources, fetch_work, get_api_key, metadata_cache_key, open_login, platform_for, set_api_key
+from .core import Candidate, Picture, ProgressStore, inspect_picture, is_upgrade, replace_picture, restore_picture
+from .sources import LOGIN_URLS, SearchResult, display_sources, get_api_key, metadata_cache_key, platform_for, set_api_key
 from .saucenao import SauceNAOKeyPool
 from .search_router import with_iqdb
 from .key_dialog import ApiKeyDialog
-from .batch import BatchControl, BatchOptions, BatchRunner,canonical_url
-from .batch_store import BatchItemResult, BatchStore, PENDING_STATUSES,candidate_from
+from .batch import BatchControl, BatchOptions, BatchRunner
+from .batch_store import BatchItemResult, BatchStore, PENDING_STATUSES
 from .booru import normalize_booru_url
-from .danbooru import get_account, set_account, clear_account
-from . import gelbooru
 from .native_login import ensure_native_closed
 from .tag_store import TAG_PENDING, TagStore, decode_result, read_lines, sidecar
 from .tagger import TagRunner
 from .tags import TAG_SOURCE_PRIORITY, Tag,TagResult,tag_from_text
-from .sources import SourceSessionManager
-from .progress_transfer import import_progress
-from .folder_progress import scan_with_progress
-from .efficiency import Metrics, SharedCache, shared_root
-from .efficiency_ui import RetryDialog, stats_text
+from .efficiency import SharedCache, shared_root
+from .efficiency_ui import RetryDialog
 from .retry import RetrySpec,network_available
 from .review import ReviewDialog
 from .watch import WatchService
@@ -51,15 +40,11 @@ from .hydrus import HydrusSettings,load_settings
 from .hydrus_ui import HydrusController
 from .hydrus_sync import HydrusBatchAdapter
 from .image_io import normalized_image
+from . import dialogs, jobs
+from .jobs import BatchJob, Job, safe_error
 
 PROFILES = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ImageUpgrader" / "profiles"
 APP_VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
-
-
-def safe_error(exc: Exception) -> str:
-    message = str(exc).split("Call log:", 1)[0].strip()
-    return re.sub(r"(?im)^.*(?:cookie|authorization|api_key|api-key|password)\s*[:=].*$",
-                  "[敏感请求信息已隐藏]", message)
 
 
 def format_file_size(path: Path | None) -> str:
@@ -86,191 +71,36 @@ def picture_attributes(picture: Picture | Candidate | None) -> list[str]:
             f"{width * height / 1_000_000:.2f} MP"]
 
 
-class Job(QObject):
-    done = Signal(object)
-    failed = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, action, *args):
-        super().__init__()
-        self.action, self.args = action, args
-
-    @Slot()
-    def run(self):
-        try:
-            result = self.action(*self.args, self.progress.emit)
-        except Exception as exc:
-            self.failed.emit(safe_error(exc))
-        else:
-            self.done.emit(result)
-
-
-class BatchJob(QObject):
-    done = Signal(object)
-    failed = Signal(str)
-    progress = Signal(str)
-    event = Signal(object)
-
-    def __init__(self, runner):
-        super().__init__()
-        self.runner = runner
-        self.runner.emit = self.event.emit
-        self.runner.notify = self.progress.emit
-
-    @Slot()
-    def run(self):
-        try:
-            self.done.emit(self.runner.run())
-        except Exception as exc:
-            self.failed.emit(safe_error(exc))
-
-
 def scan_job(root, cancelled, progress):
-    found, skipped = [], []
-    def on_skip(path, reason):
-        skipped.append((str(path), reason))
-        if path.suffix.lower() in EXTENSIONS and reason != "隐藏或链接文件":
-            progress(f"扫描跳过：{path}；{reason}")
-    store=TagStore(root)
-    try:
-        store.connect_shared(PROFILES,Metrics())
-        inherited=[]
-        found = scan_with_progress(store, on_skip, lambda: cancelled[0], progress)
-        for picture in found:
-            if cancelled[0]:
-                break
-            previous=store.get(picture.path)
-            if store.shared and store.result_for(picture) is None and not (previous and previous[0]==picture.fingerprint):
-                try:known=store.shared.get(picture.fingerprint,'observation')
-                except (OSError,sqlite3.Error):known=None
-                if known:
-                    inherited.append(BatchItemResult(picture,known['status'],known['reason']+'；扫描时按完整指纹关联共享结论'))
-        if inherited and not cancelled[0]:
-            batch=store.create_batch(BatchOptions(),[item.picture for item in inherited])
-            for item in inherited:store.write_result(batch,item,commit=False)
-            store.set_batch_status(batch,'completed')
-            progress(f'已为 {len(inherited)} 张图片关联跨目录结论；原图备份与人工标签仍按路径保留')
-    finally:store.close()
-    return found, skipped
+    return jobs.scan_job(root, cancelled, progress, PROFILES)
 
 
 def transfer_job(source, destination, cancelled, progress):
-    return import_progress(source, destination, cancelled, progress, include_scan=True)
+    return jobs.transfer_job(source, destination, cancelled, progress)
 
 
 def rescan_job(root, cancelled, progress):
-    """Only an explicit rescan extends existing task queues; use already inspected pictures."""
-    pictures, skipped = scan_job(root, cancelled, progress)
-    if cancelled[0]:
-        return pictures, skipped
-    store = TagStore(root)
-    try:
-        for write_tags in (False, True):
-            if cancelled[0]:break
-            batch = store.unfinished_batch(write_tags=write_tags)
-            if batch:
-                store.append_new_items(batch, pictures)
-        batch = store.unfinished_tags()
-        if batch and not cancelled[0]:
-            known = {item.picture.path for item in store.tag_items(batch)}
-            for picture in pictures:
-                if cancelled[0]:break
-                if picture.path not in known and store.needs_tags(picture):
-                    store.record(TagResult(picture), batch, commit=False)
-                    known.add(picture.path)
-            store.connection.commit()
-        progress('重新扫描完成；发现的新图片已加入对应未完成任务，继续时将直接恢复队列')
-    finally:
-        store.close()
-    return pictures, skipped
+    return jobs.rescan_job(root, cancelled, progress, PROFILES)
 
 
 def search_job(picture, pool, cancelled, progress):
-    from .iqdb import IQDBClient, PARSER_REVISION
-
-    progress(f"正在查询：{picture.path.name}")
-    def wait(seconds):
-        deadline = time.monotonic() + seconds
-        while True:
-            if cancelled[0]:
-                raise RuntimeError("用户已中断来源查询")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            time.sleep(min(.1, remaining))
-    cache=None
-    try:
-        wait(0)
-        fp=inspect_picture(picture.path).fingerprint
-        cache_key = 'iqdb:' + fp if isinstance(pool, IQDBClient) else fp
-        try:
-            cache=SharedCache(shared_root(PROFILES))
-            saved=cache.get(cache_key,'query')
-        except (OSError,sqlite3.Error):
-            saved=None
-            progress('共享缓存暂不可用，继续直接查询')
-        if saved and (saved.get('engine')!='IQDB' or saved.get('iqdb_parser_revision')==PARSER_REVISION):
-            from .saucenao import SearchOutcome
-            progress('复用跨目录查询缓存，不消耗 API 次数')
-            return SearchOutcome([SearchResult(**r) for r in saved['results']],saved['message'],saved['status'],saved.get('engine','SauceNAO'))
-        result=with_iqdb(pool).search(picture.path, progress=progress, wait=wait)
-        if cache and result.status in ('results','not_found'):
-            value=asdict(result)
-            if result.engine=='IQDB':value['iqdb_parser_revision']=PARSER_REVISION
-            try:cache.put(cache_key,'query',value)
-            except (OSError,sqlite3.Error):progress('查询已完成，共享缓存未能保存')
-        return result
-    finally:
-        if cache:cache.close()
+    return jobs.search_job(picture, pool, cancelled, progress, PROFILES)
 
 
 def fetch_job(url, picture, progress):
-    progress(f"正在访问作品并下载候选：{url}")
-    try:cache=SharedCache(shared_root(PROFILES))
-    except (OSError,sqlite3.Error):
-        progress('共享缓存暂不可用，继续下载候选')
-        return fetch_work(url,picture,PROFILES)
-    try:
-        try:saved=cache.get(picture.fingerprint,'candidates') or {}
-        except (OSError,sqlite3.Error):saved={}
-        matching=[candidate_from(c) for c in saved.get('candidates',[]) if canonical_url(c['source_url'])==canonical_url(url)]
-        if matching:
-            progress('复用已校验文件指纹的跨目录候选缓存')
-            folder=picture.path.parent/'.image_upgrader_backups'/'cache'/picture.fingerprint
-            folder.mkdir(parents=True,exist_ok=True)
-            return [replace(c,local_path=import_candidate(c.local_path,folder,c.source_url).local_path) for c in matching]
-        candidates=fetch_work(url,picture,PROFILES)
-        value={'candidates':[c for c in saved.get('candidates',[]) if canonical_url(c['source_url'])!=canonical_url(url)]+[asdict(c) for c in candidates]}
-        try:cache.put(picture.fingerprint,'candidates',value)
-        except (OSError,ValueError,sqlite3.Error):progress('候选已下载，共享缓存未能保存')
-        return candidates
-    finally:
-        cache.close()
+    return jobs.fetch_job(url, picture, progress, PROFILES)
 
 
 def import_job(path, picture, source_url, progress):
-    progress(f"正在导入候选图片：{path}")
-    return [import_candidate(Path(path), picture.path.parent, source_url)]
+    return jobs.import_job(path, picture, source_url, progress)
 
 
 def login_job(platform, stop, progress):
-    if platform == "X":
-        progress("请在 X 专用窗口中手动登录；登录阶段不由自动化控制。完成后关闭该专用窗口，再返回程序获取候选。普通浏览器已有登录不会自动转入此窗口")
-    if platform == "SauceNAO":
-        progress("此入口用于 SauceNAO 专用窗口网页登录，完成后关闭此登录窗口。随后勾选“SauceNAO 浏览器连接”查询；若查询窗口再次要求验证，请在那里手动完成并保持查询窗口打开。网页登录不等于 API Key 认证成功")
-        open_login(platform, PROFILES, stop)
-        return platform
-    progress(f"请在打开的网站中登录 {platform}，完成后关闭浏览器窗口；若任务仍未结束，点击“结束登录任务”")
-    open_login(platform, PROFILES, stop)
-    return platform
+    return jobs.login_job(platform, stop, progress, PROFILES)
 
 
 def tag_metadata_job(picture, url, progress):
-    progress("读取来源标签：" + url)
-    with SourceSessionManager(PROFILES) as sessions:
-        metadata = sessions.metadata(url)
-    return TagResult(picture, "待人工", "仅读取来源标签，未核验画面；保存前请人工确认", tags=metadata.tags,
-                     source_url=url, platform=metadata.platform, scope=metadata.scope)
+    return jobs.tag_metadata_job(picture, url, progress, PROFILES)
 
 
 class Window(HydrusController,WorkspaceController,QMainWindow):
@@ -537,112 +367,10 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
         self.start_auto(retry="manual")
 
     def configure_gelbooru(self):
-        if self.task_running():
-            self.note("请等待当前任务结束后配置 Gelbooru API")
-            return
-        try:
-            account = gelbooru.get_account()
-        except Exception:
-            account = {}
-            self.note("无法读取 Gelbooru API 账号，请重新设置")
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Gelbooru API 账号")
-        layout = QVBoxLayout(dialog)
-        info = QLabel("在 Gelbooru 账户设置中查看 User ID 和 API Key。凭据保存在本机凭据管理器中。")
-        info.setWordWrap(True)
-        layout.addWidget(info)
-        user_id = QLineEdit(account.get("user_id", ""))
-        user_id.setPlaceholderText("Gelbooru User ID（数字）")
-        key = QLineEdit(account.get("api_key", ""))
-        key.setEchoMode(QLineEdit.EchoMode.Password)
-        key.setPlaceholderText("Gelbooru API Key")
-        layout.addWidget(user_id)
-        layout.addWidget(key)
-        buttons = QHBoxLayout()
-        settings = QPushButton("打开账户设置")
-        settings.clicked.connect(lambda: webbrowser.open("https://gelbooru.com/index.php?page=account&s=options"))
-        save = QPushButton("保存")
-        clear = QPushButton("移除认证")
-
-        def save_config():
-            try:
-                gelbooru.set_account(user_id.text(), key.text())
-            except Exception:
-                QMessageBox.warning(dialog, "保存失败", "请检查 User ID、API Key 和本机凭据管理器")
-                return
-            self.note("已保存 Gelbooru API 账号，可重试标签任务")
-            dialog.accept()
-            self.schedule_site_retry("Gelbooru")
-
-        def clear_config():
-            try:
-                gelbooru.clear_account()
-            except Exception:
-                QMessageBox.warning(dialog, "移除失败", "无法更新本机凭据管理器")
-                return
-            self.note("已移除 Gelbooru API 认证")
-            dialog.accept()
-
-        save.clicked.connect(save_config)
-        clear.clicked.connect(clear_config)
-        for button in (settings, save, clear):
-            buttons.addWidget(button)
-        layout.addLayout(buttons)
-        dialog.exec()
+        dialogs.configure_gelbooru(self)
 
     def configure_danbooru(self):
-        if self.task_running():
-            self.note("请等待当前任务结束后配置 Danbooru 账号")
-            return
-        try:
-            account = get_account() or {}
-        except Exception:
-            account = {}
-            self.note("无法读取 Danbooru 账号，请重新设置")
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Danbooru 账号认证")
-        layout = QVBoxLayout(dialog)
-        info = QLabel("在普通浏览器登录 Danbooru 后，从个人页面生成 API Key。\n"
-                      "配置后通过官方接口使用账号权限获取原图，不使用游客身份。\n"
-                      "这不是 SauceNAO Key，也不是账号密码；不能保证通过 Cloudflare 限制。\n"
-                      "用户名和 Key 仅保存在本机凭据管理器中。")
-        info.setWordWrap(True)
-        layout.addWidget(info)
-        username = QLineEdit(account.get("username", ""))
-        username.setPlaceholderText("Danbooru 用户名")
-        key = QLineEdit(account.get("key", ""))
-        key.setEchoMode(QLineEdit.EchoMode.Password)
-        key.setPlaceholderText("Danbooru API Key")
-        layout.addWidget(username)
-        layout.addWidget(key)
-        buttons = QHBoxLayout()
-        browser = QPushButton("打开个人页面")
-        browser.clicked.connect(lambda: webbrowser.open("https://danbooru.donmai.us/profile"))
-        save = QPushButton("保存")
-        clear = QPushButton("移除账号认证")
-        def save_config():
-            try:
-                set_account(username.text(), key.text())
-            except Exception:
-                QMessageBox.warning(dialog, "保存失败", "请填写用户名及 API Key，并确认本机凭据管理器可用")
-                return
-            self.note("已保存 Danbooru 账号；下次获取候选时验证账号身份并使用官方原图接口")
-            dialog.accept()
-            self.schedule_site_retry('Danbooru')
-        def clear_config():
-            try:
-                clear_account()
-            except Exception:
-                QMessageBox.warning(dialog, "移除失败", "无法更新本机凭据管理器")
-                return
-            self.note("已移除 Danbooru API 认证，将使用原有浏览器会话方式")
-            dialog.accept()
-        save.clicked.connect(save_config)
-        clear.clicked.connect(clear_config)
-        for button in (browser, save, clear):
-            buttons.addWidget(button)
-        layout.addLayout(buttons)
-        dialog.exec()
+        dialogs.configure_danbooru(self)
 
     def pause_auto(self):
         if self.batch_control and self.batch_active:
@@ -843,26 +571,7 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
                 self.note('没有符合所选原因的失败项')
 
     def show_efficiency(self):
-        dialog=QDialog(self);dialog.setWindowTitle('效率统计与共享缓存');dialog.resize(650,520)
-        layout=QVBoxLayout(dialog);text=QTextEdit();text.setReadOnly(True);layout.addWidget(text)
-        records=QComboBox();records.addItem('当前运行',None)
-        if self.store:
-            for batch,mode in self.store.connection.execute('SELECT batch,mode FROM efficiency_metrics ORDER BY rowid DESC LIMIT 50'):
-                records.addItem(batch+(' 标签' if mode=='tag' else ' 图片'),(batch,mode))
-        layout.insertWidget(0,records)
-        def refresh():
-            key=records.currentData()
-            text.setPlainText(stats_text(self.store.metrics_get(*key) if key and self.store else self.last_metrics))
-        timer=QTimer(dialog);timer.setInterval(1000);timer.timeout.connect(refresh);timer.start()
-        records.currentIndexChanged.connect(refresh)
-        clear=QPushButton('清空跨目录共享缓存索引（保留备份与人工记录）')
-        clear.setEnabled(not self.task_running())
-        def clear_cache():
-            cache=SharedCache(shared_root(PROFILES))
-            try:cache.clear()
-            finally:cache.close()
-            self.note('共享缓存索引已清空，现有预览文件不会立即删除')
-        clear.clicked.connect(clear_cache);layout.addWidget(clear);refresh();dialog.exec()
+        dialogs.show_efficiency(self, PROFILES)
 
     def set_watch(self, enabled):
         if self.watch_service:
