@@ -22,6 +22,9 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(image_reason_group("处理失败", "登录失效"), "login")
         self.assertEqual(image_reason_group("无法访问", "HTTP 403"), "access")
         self.assertEqual(image_reason_group("处理失败", "连接超时"), "network")
+        self.assertEqual(image_reason_group(
+            "查询失败", "SauceNAO 查询失败（服务状态 -5），请检查图片或稍后重试"),
+            "service_status")
         self.assertEqual(image_reason_group("处理失败", ""), "other")
 
     def test_tag_manual_groups(self):
@@ -40,6 +43,9 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(tag_reason_group("失败", "认证失败"), "login")
         self.assertEqual(tag_reason_group("失败", "无权限"), "access")
         self.assertEqual(tag_reason_group("失败", "目标文件已存在"), "file")
+        self.assertEqual(tag_reason_group(
+            "失败", "SauceNAO 查询失败（服务状态 -5），请检查图片或稍后重试"),
+            "service_status")
 
     def test_non_problem_status_has_no_reason_group(self):
         self.assertIsNone(image_reason_group("已替换", "画面明确且尺寸提升"))

@@ -12,6 +12,7 @@ REASON_LABELS = {
     "low_similarity": "相似度不足",
     "unsupported_source": "来源不支持自动取图",
     "no_tags": "来源无可用标签",
+    "service_status": "查询服务异常",
     **KINDS,
     "other": "其他",
 }
@@ -20,7 +21,12 @@ IMAGE_ORDER = ("multiple_groups", "content_mismatch", "low_similarity",
                "unsupported_source", "other")
 TAG_ORDER = ("multiple_groups", "tag_mismatch", "tag_unverified",
              "low_similarity", "no_tags", "other")
-FAILURE_ORDER = ("network", "login", "access", "rate", "file", "other")
+FAILURE_ORDER = ("network", "login", "access", "rate", "service_status", "file", "other")
+
+
+def _service_status(text):
+    return ("服务状态" in text or "SauceNAO 查询失败" in text
+            or "IQDB 查询失败" in text)
 
 
 def image_reason_group(status, reason="", source_errors=()):
@@ -37,9 +43,11 @@ def image_reason_group(status, reason="", source_errors=()):
             return "low_similarity"
         return "other"
     if category == "failed":
+        combined = "；".join(value for value in (reason, *source_errors) if value)
+        if _service_status(combined):
+            return "service_status"
         if status == "名称冲突":
             return "file"
-        combined = "；".join(value for value in (reason, *source_errors) if value)
         return classify(combined)
     return None
 
@@ -58,7 +66,10 @@ def tag_reason_group(status, reason=""):
             return "low_similarity"
         return "other"
     if category == "failed":
-        return classify(reason or "")
+        text = reason or ""
+        if _service_status(text):
+            return "service_status"
+        return classify(text)
     return None
 
 
