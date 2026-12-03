@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from image_upgrader.batch import BatchControl, BatchOptions, BatchRunner, qualified_sources
-from image_upgrader.batch_store import BatchStore, encode
+from image_upgrader.batch_store import BatchItemResult, BatchStore, encode
 from image_upgrader.core import BACKUP_DIR, Candidate, import_candidate, inspect_picture, restore_picture
 from image_upgrader.matching import CandidateAssessment, assess, choose_candidate
 from image_upgrader.saucenao import SearchOutcome
@@ -279,6 +279,30 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(options.similarity, 85)
         self.assertFalse(options.write_tags)
         self.assertTrue(options.local_pipeline)
+
+    def test_scoped_image_retries_failed_picture(self):
+        picture = inspect_picture(self.root / "local.png")
+        store = BatchStore(self.root)
+        batch = store.create_batch(BatchOptions(), [picture])
+        store.write_result(batch, BatchItemResult(picture, "处理失败"))
+        store.set_batch_status(batch, "completed")
+        store.close()
+        summary = self.run_batch(FakePool([self.outcome()]),
+                                 {"https://www.pixiv.net/artworks/123": [self.assets / "large.png"]},
+                                 pictures=[picture], scoped=True)
+        self.assertEqual(summary["counts"], {"已替换": 1})
+
+    def test_scoped_image_skips_completed_picture(self):
+        picture = inspect_picture(self.root / "local.png")
+        store = BatchStore(self.root)
+        batch = store.create_batch(BatchOptions(), [picture])
+        store.write_result(batch, BatchItemResult(picture, "无需替换"))
+        store.set_batch_status(batch, "completed")
+        store.close()
+        pool = FakePool([])
+        summary = self.run_batch(pool, pictures=[picture], scoped=True)
+        self.assertEqual(summary["counts"], {})
+        self.assertEqual(pool.calls, 0)
 
     def test_multi_page_work_selects_matching_page_among_different_images(self):
         Image.new("RGB", (1200,800), "black").save(self.assets / "other.png")

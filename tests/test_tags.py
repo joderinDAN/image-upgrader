@@ -2,14 +2,14 @@ import os
 import stat
 import tempfile
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PIL import Image
 
 from image_upgrader.batch import BatchControl, BatchOptions, BatchRunner
-from image_upgrader.batch_store import BatchStore
+from image_upgrader.batch_store import BatchItemResult, BatchStore
 from image_upgrader.core import fingerprint, import_candidate, inspect_picture
 from image_upgrader.matching import CandidateAssessment
 from image_upgrader.saucenao import SearchOutcome
@@ -306,6 +306,45 @@ class TagTests(unittest.TestCase):
                 store.close()
         finally:
             txt.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+    def test_scoped_combined_retries_only_tags_for_finished_image(self):
+        picture = inspect_picture(self.root / "local.png")
+        store = BatchStore(self.root)
+        batch = store.create_batch(BatchOptions(write_tags=True), [picture])
+        source = SearchResult(D, "Danbooru", 90, urls=(D,))
+        store.write_result(batch, BatchItemResult(picture, "无需替换",
+                                                  tag_result={"status": "待人工"},
+                                                  source_results=[asdict(source)]))
+        store.set_batch_status(batch, "completed")
+        store.close()
+        pool = FakePool([])
+        summary = BatchRunner(self.root, pool, self.base / "profiles",
+                              options=BatchOptions(write_tags=True),
+                              pictures=[picture], scoped=True,
+                              source_factory=self.factory()).run()
+        self.assertEqual(pool.calls, 0)
+        self.assertEqual(self.calls, [D])
+        self.assertEqual(summary["counts"], {"无需替换": 1})
+        self.assertEqual(summary["tag_counts"], {"已保存": 1})
+        store = TagStore(self.root)
+        try:
+            self.assertEqual(store.result(picture.path).status, "已保存")
+        finally:
+            store.close()
+
+    def test_scoped_tag_runner_processes_explicit_picture(self):
+        picture = inspect_picture(self.root / "local.png")
+        store = TagStore(self.root)
+        try:
+            store.record(TagResult(picture, status="无可用标签"))
+        finally:
+            store.close()
+        runner = TagRunner(self.root, FakePool([self.outcome()]), self.base / "profiles",
+                           pictures=[picture], scoped=True, source_factory=self.factory())
+        with patch.object(runner, "_process_tag", wraps=runner._process_tag) as process:
+            summary = runner.run()
+        process.assert_called_once()
+        self.assertEqual(summary["counts"], {"已保存": 1})
 
     def test_combined_pause_after_replacement_resumes_only_tags(self):
         control = BatchControl()

@@ -26,7 +26,7 @@ class WindowThreadTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_rescan_lists_new_files_and_retry_buttons_are_separate(self):
+    def test_rescan_lists_new_files_and_only_by_reason_retry_remains(self):
         from PIL import Image
         from image_upgrader.batch_store import BatchStore
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
@@ -48,11 +48,8 @@ class WindowThreadTests(unittest.TestCase):
                     self.assertEqual(window.files.count(), count)
                     self.assertEqual(len(window.pictures), count)
                 self.assertIn("added.png", " ".join(window.files.item(i).text() for i in range(2)))
-                with patch.object(window, "start_auto") as start:
-                    window.retry_actions['image_failed'].trigger()
-                    start.assert_called_with(retry="failed")
-                    window.retry_actions['image_manual'].trigger()
-                    start.assert_called_with(retry="manual")
+                self.assertEqual(set(window.retry_actions), {"reason"})
+                self.assertIn("按失败原因", window.retry_actions["reason"].text())
             finally:
                 window.close()
 

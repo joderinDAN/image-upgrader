@@ -183,8 +183,11 @@ class TagRunner(BatchRunner):
             scanned = []
             if not self.batch_id:
                 for picture in self.selected_scan():
-                    accepted=(picture.path in self.store.retry_paths(self.retry,'tag') if isinstance(self.retry,RetrySpec)
-                              else self.refresh or self.store.needs_tags(picture,self.retry))
+                    if self.scoped and self.requested_pictures is not None:
+                        accepted=True
+                    else:
+                        accepted=(picture.path in self.store.retry_paths(self.retry,'tag') if isinstance(self.retry,RetrySpec)
+                                  else self.refresh or self.store.needs_tags(picture,self.retry))
                     if accepted:
                         scanned.append(picture)
                     self.emit({"kind": "scan", "count": len(scanned)})
@@ -197,7 +200,7 @@ class TagRunner(BatchRunner):
                         self.store.invalidate_cache(picture.fingerprint,kind)
             self.store.tag_batch_status(self.batch_id, "running")
             items = self.store.tag_items(self.batch_id)
-            self.emit({"kind": "tag_queue", "items": items, "batch_id": self.batch_id})
+            self.emit({"kind": "tag_queue", "items": items, "batch_id": self.batch_id, "scoped": self.scoped})
             pending = [item for item in items if item.status in TAG_PENDING]
             if pending:
                 with self.source_factory(self.profiles, wait=self.measured_wait) as sessions:

@@ -148,6 +148,12 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
         self.resume_batches={}
         self.review_queue_loaded=False
         self.review_queue_items={}
+        self.file_statuses={}
+        self.scope_indices=[]
+        self.scope_count=0
+        self.scoped_run=False
+        self.scoped_total=0
+        self.scoped_paths=set()
         self.hydrus_profiles=PROFILES
         hydrus_error=''
         try:
@@ -188,7 +194,7 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
         self.update_workspace_controls()
 
     def start_auto(self, retry=False, resume=False, tag_only=False, pictures=None, refresh=False,
-                   write_tags=None,fresh=False,stop_requested=False):
+                   write_tags=None,fresh=False,stop_requested=False,scoped=False):
         # QPushButton.clicked passes a bool; explicit retry actions pass a mode string.
         if self.task_running():
             self.note("请等待当前任务结束")
@@ -203,13 +209,13 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
         if tag_only:
             tag_store = TagStore(self.root)
             try:
-                batch_id = tag_store.unfinished_tags() if not retry and not refresh and not fresh and pictures is None else None
+                batch_id = tag_store.unfinished_tags() if not retry and not refresh and not fresh and pictures is None and not scoped else None
             finally:
                 tag_store.close()
         else:
-            batch_id = self.store.unfinished_batch() if not retry and not fresh and pictures is None and isinstance(self.store, BatchStore) else None
+            batch_id = self.store.unfinished_batch() if not retry and not fresh and pictures is None and not scoped and isinstance(self.store, BatchStore) else None
         selected=self.selected_resume() if resume else None
-        if selected and not retry and not fresh and pictures is None and (self.processing_mode.currentData()=='tag')==tag_only:
+        if selected and not retry and not fresh and pictures is None and not scoped and (self.processing_mode.currentData()=='tag')==tag_only:
             batch_id=selected[0]
         actual_tags=(self.store.batch_options(batch_id).get('write_tags',False) if batch_id and not tag_only else
                      self.processing_mode.currentData()=='combined' if write_tags is None else write_tags)
@@ -227,12 +233,16 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
         self.active_job_kind='batch'
         self.tag_mode = tag_only
         self.tag_states = {}
+        self.scoped_run = scoped
+        self.scoped_total = len(pictures) if scoped and pictures else 0
+        self.scoped_paths = {str(item.path) for item in pictures} if scoped and pictures else set()
         if tag_only:
             runner = TagRunner(self.root, self.api_pool, PROFILES, self.batch_control, batch_id=batch_id,
-                               retry=retry, pictures=pictures, refresh=refresh)
+                               retry=retry, pictures=pictures, refresh=refresh, scoped=scoped)
         else:
             runner = BatchRunner(self.root, self.api_pool, PROFILES, self.batch_control,
-                                 options=BatchOptions(write_tags=actual_tags), batch_id=batch_id, retry=retry,pictures=pictures)
+                                 options=BatchOptions(write_tags=actual_tags), batch_id=batch_id, retry=retry,
+                                 pictures=pictures, scoped=scoped)
         if self.hydrus_config.auto_sync:
             runner=HydrusBatchAdapter(runner,self.hydrus_config)
         worker = BatchJob(runner)
@@ -259,12 +269,6 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
 
     def resume_tags(self):
         self.start_auto(tag_only=True, resume=True)
-
-    def retry_tag_failed(self):
-        self.start_auto(tag_only=True, retry="failed")
-
-    def retry_tag_manual(self):
-        self.start_auto(tag_only=True, retry="manual")
 
     def refresh_tags(self):
         picture = self.tag_current or self.current_picture()
@@ -360,12 +364,6 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
             return
         self.open_review_dialog(items,tag_mode=True)
 
-    def retry_auto(self):
-        self.start_auto(retry="failed")
-
-    def retry_manual(self):
-        self.start_auto(retry="manual")
-
     def configure_gelbooru(self):
         dialogs.configure_gelbooru(self)
 
@@ -401,13 +399,17 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
             return
         if event["kind"] == "tag_item":
             item = event["item"]
-            self.tag_states[str(item.picture.path)] = item.status
-            if not event.get("combined"):
-                index = next((i for i, p in enumerate(self.pictures) if p.path == item.picture.path), -1)
-                if index >= 0:
+            path = str(item.picture.path)
+            self.tag_states[path] = item.status
+            index = next((i for i, p in enumerate(self.pictures) if p.path == item.picture.path), -1)
+            image_status = self.batch_states.get(path, "")
+            if index >= 0:
+                self.file_statuses[path] = (image_status, item.status)
+                self.files.item(index).setText(self._render_file_text(item.picture, image_status, item.status))
+                if not event.get("combined"):
                     self.files.setCurrentRow(index)
-                    self.files.item(index).setText(f"[标签{item.status}] {item.picture.path.relative_to(self.root)}")
-                self.batch_states[str(item.picture.path)] = item.status
+            if not event.get("combined"):
+                self.batch_states[path] = item.status
                 done = sum(s not in TAG_PENDING for s in self.batch_states.values())
                 self.progress.setValue(done)
                 self.batch_status.setText(f"标签处理 {done}/{len(self.pictures)} | " + " · ".join(f"{s} {n}" for s, n in Counter(self.batch_states.values()).items()))
@@ -418,23 +420,64 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
             self.batch_status.setText(f"正在扫描，已找到 {event['count']} 张待处理图片")
             return
         if event["kind"] in ("queue", "tag_queue"):
-            self.file_filter.setCurrentIndex(0);self.file_search.clear()
+            scoped = bool(event.get("scoped")) or getattr(self, "scoped_run", False)
             self.last_batch_id = event["batch_id"]
             self.cleanup_candidates()
-            self.files.clear()
-            self.pictures = [item.picture for item in event["items"]]
-            self.batch_states = {str(item.picture.path): item.status for item in event["items"]}
-            for item in event["items"]:
-                self.files.addItem(f"[{item.status}] {item.picture.path.relative_to(self.root)}")
-            self.progress.setMaximum(max(1, len(self.pictures)))
-            self.filter_files()
+            if scoped:
+                # Keep the full scan list and the user's filter. Only update the
+                # rows that belong to this scoped run.
+                self.scoped_paths = {str(item.picture.path) for item in event["items"]}
+                self.scoped_total = max(len(event["items"]), getattr(self, "scoped_total", 0))
+                self.progress.setMaximum(max(1, self.scoped_total))
+                self.progress.setValue(0)
+                for item in event["items"]:
+                    path = str(item.picture.path)
+                    index = next((i for i, p in enumerate(self.pictures) if p.path == item.picture.path), -1)
+                    if event["kind"] == "tag_queue":
+                        self.tag_states[path] = item.status
+                        self.batch_states[path] = item.status
+                        image_status, tag_status = "", item.status
+                    else:
+                        self.batch_states[path] = item.status
+                        tag_status = (item.tag_result or {}).get("status", self.tag_states.get(path, ""))
+                        if tag_status:
+                            self.tag_states[path] = tag_status
+                        image_status = item.status
+                    if index >= 0:
+                        self.file_statuses[path] = (image_status, tag_status)
+                        self.files.item(index).setText(
+                            self._render_file_text(item.picture, image_status, tag_status))
+                self.filter_files()
+            else:
+                self.file_filter.setCurrentIndex(0);self.file_search.clear()
+                self.files.clear()
+                self.pictures = [item.picture for item in event["items"]]
+                self.batch_states = {str(item.picture.path): item.status for item in event["items"]}
+                self.file_statuses = {}
+                for item in event["items"]:
+                    path = str(item.picture.path)
+                    if event["kind"] == "tag_queue":
+                        image_status, tag_status = "", item.status
+                    else:
+                        image_status = item.status
+                        tag_status = (item.tag_result or {}).get("status", "")
+                    self.file_statuses[path] = (image_status, tag_status)
+                    self.files.addItem(self._render_file_text(item.picture, image_status, tag_status))
+                self.progress.setMaximum(max(1, len(self.pictures)))
+                self.filter_files()
         else:
             item = event["item"]
+            path = str(item.picture.path)
             index = next((i for i, picture in enumerate(self.pictures) if picture.path == item.picture.path), -1)
+            tag_status = (item.tag_result or {}).get("status", self.tag_states.get(path, ""))
+            if tag_status:
+                self.tag_states[path] = tag_status
             if index >= 0:
+                self.file_statuses[path] = (item.status, tag_status)
                 self.files.setCurrentRow(index)
-                self.files.item(index).setText(f"[{item.status}] {item.picture.path.relative_to(self.root)}")
-            self.batch_states[str(item.picture.path)] = item.status
+                self.files.item(index).setText(
+                    self._render_file_text(item.picture, item.status, tag_status))
+            self.batch_states[path] = item.status
             self.cleanup_candidates()
             candidates = [item.selected] if item.selected else item.candidates
             if candidates:
@@ -460,10 +503,17 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
                 self.comparison_status.setText(item.reason)
             if item.tag_result and "picture" in item.tag_result:
                 self.show_tags(decode_result(item.tag_result))
-        counts = Counter(self.batch_states.values())
+        if getattr(self, "scoped_run", False):
+            states = {path: self.batch_states.get(path) for path in self.scoped_paths}
+            total = self.scoped_total or len(states)
+        else:
+            states = self.batch_states
+            total = len(self.pictures)
+        counts = Counter(states.values())
         done = sum(count for status, count in counts.items() if status not in PENDING_STATUSES)
+        self.progress.setMaximum(max(1, total))
         self.progress.setValue(done)
-        self.batch_status.setText(f"自动处理 {done}/{len(self.pictures)} | " + " · ".join(f"{s} {n}" for s, n in counts.items()))
+        self.batch_status.setText(f"自动处理 {done}/{total} | " + " · ".join(f"{s} {n}" for s, n in counts.items()))
         if self.tag_states:
             self.batch_status.setText(self.batch_status.text() + " | 标签：" + " · ".join(f"{s} {n}" for s, n in Counter(self.tag_states.values()).items()))
 

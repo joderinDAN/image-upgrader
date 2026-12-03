@@ -22,6 +22,7 @@ from .iqdb import PARSER_REVISION
 from .efficiency import Metrics, export_metrics
 from .local_pipeline import LocalPipeline
 from .retry import RetrySpec
+from .scope import IMAGE_DONE, SCOPED_TAG_WORK
 
 
 @dataclass(frozen=True)
@@ -106,7 +107,8 @@ def safe_reason(exc):
 
 class BatchRunner:
     def __init__(self, root, pool, profiles, control=None, options=None, batch_id=None,
-                 retry=False, emit=None, notify=None, source_factory=SourceSessionManager, pictures=None):
+                 retry=False, emit=None, notify=None, source_factory=SourceSessionManager, pictures=None,
+                 scoped=False):
         self.root, self.pool, self.profiles = Path(root).resolve(), with_iqdb(pool), profiles
         self.control = control or BatchControl()
         self.options = options or BatchOptions()
@@ -114,6 +116,7 @@ class BatchRunner:
         self.emit, self.notify = emit or (lambda data: None), notify or (lambda message: None)
         self.source_factory = source_factory
         self.requested_pictures = pictures
+        self.scoped = scoped
         self.metrics = Metrics()
         self.invalid_pictures={}
 
@@ -402,9 +405,21 @@ class BatchRunner:
             else:
                 pictures,carry = [],[]
                 for picture in self.selected_scan():
+                    previous=self.store.result_for(picture)
+                    if self.scoped:
+                        # The window already selected this picture; decide which
+                        # dimension still needs work without re-scanning the folder.
+                        if self.options.write_tags and previous and previous.status in IMAGE_DONE:
+                            if (previous.tag_result or {}).get('status','未处理') in SCOPED_TAG_WORK:
+                                carry.append(previous)
+                        elif previous and previous.status in IMAGE_DONE and not self.options.write_tags:
+                            pass
+                        elif not (self.options.write_tags and previous and previous.status in IMAGE_DONE):
+                            pictures.append(picture)
+                        self.emit({"kind": "scan", "count": len(pictures)})
+                        continue
                     accepted=(picture.path in self.store.retry_paths(self.retry) if isinstance(self.retry,RetrySpec)
                               else self.store.needs_processing(picture,self.retry))
-                    previous=self.store.result_for(picture)
                     if (not self.retry and self.options.write_tags and previous and previous.status not in PENDING_STATUSES
                             and (previous.tag_result or {}).get('status','未处理') in {'未处理','处理中','已核验','额度暂停','访问暂停'}):
                         accepted=True
@@ -421,9 +436,10 @@ class BatchRunner:
                 for previous in carry:self.store.write_result(self.batch_id,previous)
             self.store.set_batch_status(self.batch_id, "running")
             items = self.store.items(self.batch_id)
-            self.emit({"kind": "queue", "batch_id": self.batch_id, "items": items})
+            self.emit({"kind": "queue", "batch_id": self.batch_id, "items": items, "scoped": self.scoped})
+            tag_work = SCOPED_TAG_WORK if self.scoped else {"未处理", "处理中", "额度暂停", "访问暂停", "已核验"}
             pending = [item for item in items if item.status in PENDING_STATUSES or self.options.write_tags
-                       and (item.tag_result or {}).get("status", "未处理") in {"未处理", "处理中", "额度暂停", "访问暂停", "已核验"}]
+                       and (item.tag_result or {}).get("status", "未处理") in tag_work]
             with ExitStack() as stack:
                 sessions = stack.enter_context(self.source_factory(self.profiles, wait=self.measured_wait)) if pending else None
                 if sessions:

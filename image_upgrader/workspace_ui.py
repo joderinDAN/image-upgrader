@@ -10,9 +10,10 @@ from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QDialog,QFr
     QSizePolicy,QSplitter,QTabBar,QTabWidget,QTableWidget,QTableWidgetItem,QTextEdit,QToolButton,
     QVBoxLayout,QWidget)
 
-from .batch_store import BatchStore,PENDING_STATUSES,FAILED_STATUSES
+from .batch_store import BatchStore
+from .scope import filter_matches, needs_work
 from .sources import LOGIN_URLS
-from .tag_store import TAG_PENDING,TagStore,decode_result
+from .tag_store import TagStore, decode_result
 from .theme import WindowTheme
 
 
@@ -63,9 +64,7 @@ def build_workspace(w):
         entry=w.more_menu.addAction(text);entry.triggered.connect(action);w.more_actions[key]=entry
     retry_menu=w.more_menu.addMenu('重试')
     w.retry_actions={}
-    for key,text,action in (('image_failed','图片：重试失败项',w.retry_auto),('image_manual','图片：重试待人工项',w.retry_manual),
-                            ('tag_failed','标签：重试失败项',w.retry_tag_failed),('tag_manual','标签：重试待人工项',w.retry_tag_manual),
-                            ('reason','按失败原因与站点筛选…',w.retry_by_reason)):
+    for key,text,action in (('reason','按失败原因与站点筛选…',w.retry_by_reason),):
         entry=retry_menu.addAction(text);entry.triggered.connect(action);w.retry_actions[key]=entry
     layout.addLayout(folder_row)
 
@@ -297,10 +296,21 @@ class WorkspaceController:
         mode=self.processing_mode.currentData()
         return getattr(self,'resume_batches',{}).get(mode)
 
+    def start_scoped(self):
+        pictures = self.scoped_pictures()
+        if not pictures:
+            self.note("当前筛选没有可处理的图片")
+            return
+        mode = self.processing_mode.currentData()
+        self.start_auto(pictures=pictures, fresh=True, tag_only=mode == "tag",
+                        write_tags=mode == "combined", scoped=True)
+
     def primary_task(self):
         if self.batch_active:
             self.pause_auto();return
         if self.task_running():return
+        if self.scope_active():
+            self.start_scoped();return
         mode=self.processing_mode.currentData()
         self.start_auto(resume=bool(self.selected_resume()),fresh=not bool(self.selected_resume()),tag_only=mode=='tag')
 
@@ -318,49 +328,122 @@ class WorkspaceController:
             self.lock_transfer_controls(False)
         self.active_job_kind=''
         self.task_transition=''
-        self.refresh_resume_state();self.update_workspace_controls();self.filter_files()
+        scoped=getattr(self,'scoped_run',False)
+        self.scoped_run=False
+        self.scoped_paths=set()
+        self.scoped_total=0
+        self.refresh_resume_state()
+        if scoped:
+            self.refresh_file_statuses()
+        else:
+            self.update_workspace_controls();self.filter_files()
         self.refresh_hydrus_picture()
         if self.workspaces.currentIndex()==2 and self.root:self.reload_review_queue()
         self.dispatch_hydrus_pending()
 
+    def _tag_status(self, picture, item, tags):
+        if tags is None:
+            return ""
+        if item is not None and item.tag_result:
+            return (item.tag_result or {}).get("status", "未处理")
+        expected = item.after_fingerprint if item is not None and item.status == "已替换" else picture.fingerprint
+        paths = [picture.path]
+        if item is not None and item.current_path and Path(item.current_path) != picture.path:
+            paths.append(Path(item.current_path))
+        for path in paths:
+            saved = tags.result(path)
+            if saved and saved.picture.fingerprint == expected:
+                return saved.status
+        return "未处理"
+
+    def _render_file_text(self, picture, image_status, tag_status):
+        mode = self.processing_mode.currentData()
+        if mode == "tag":
+            label = "标签" + (tag_status or "未处理")
+        elif mode == "combined":
+            label = f"{image_status or '待处理'} · 标签{tag_status or '未处理'}"
+        else:
+            label = image_status or "待处理"
+        return (f"[{label}] {picture.path.relative_to(self.root)}  "
+                f"{picture.width}×{picture.height} {picture.format}")
+
     def refresh_file_statuses(self):
-        """Switch the list between independent image and tag progress without rescanning."""
-        if not self.root or not self.store or self.review_queue_loaded:return
-        tags=TagStore(self.root) if self.processing_mode.currentData()=='tag' else None
+        """Rebuild image/tag states and list labels without rescanning."""
+        if not self.root or not self.store or self.review_queue_loaded:
+            return
+        mode = self.processing_mode.currentData()
+        tags = TagStore(self.root) if mode in ("tag", "combined") else None
+        self.file_statuses = {}
         try:
-            for index,picture in enumerate(self.pictures):
-                if index>=self.files.count():break
-                if tags:
-                    saved=tags.result(picture.path)
-                    status='标签'+(saved.status if saved and saved.picture.fingerprint==picture.fingerprint else '未处理')
+            for index, picture in enumerate(self.pictures):
+                if index >= self.files.count():
+                    break
+                item = self.store.result_for(picture) if isinstance(self.store, BatchStore) else None
+                if mode == "tag":
+                    image_status = ""
+                elif item is not None:
+                    image_status = item.status
                 else:
-                    previous=self.store.get(picture.path)
-                    status=previous[1] if previous and previous[0]==picture.fingerprint else '待处理'
-                    saved=self.store.result_for(picture) if isinstance(self.store,BatchStore) else None
-                    if saved:status=saved.status
-                self.files.item(index).setText(f'[{status}] {picture.path.relative_to(self.root)}  {picture.width}×{picture.height} {picture.format}')
+                    old = self.store.get(picture.path)
+                    image_status = old[1] if old and old[0] == picture.fingerprint else "待处理"
+                tag_status = self._tag_status(picture, item, tags)
+                self.file_statuses[str(picture.path)] = (image_status, tag_status)
+                self.files.item(index).setText(self._render_file_text(picture, image_status, tag_status))
                 self.files.item(index).setToolTip(str(picture.path))
         finally:
-            if tags:tags.close()
+            if tags:
+                tags.close()
         self.filter_files()
 
+    def scope_active(self):
+        return (self.workspaces.currentIndex() == 0
+                and not getattr(self, "review_queue_loaded", False)
+                and (self.file_filter.currentIndex() != 0 or bool(self.file_search.text().strip())))
+
+    def scoped_pictures(self):
+        return [self.pictures[index] for index in getattr(self, "scope_indices", [])
+                if index < len(self.pictures)]
+
     def filter_files(self):
-        group=self.file_filter.currentIndex();needle=self.file_search.text().casefold().strip();visible=0
-        done={'已替换','无需替换','分辨率相同','未找到来源','已保存','无可用标签'}
+        group = self.file_filter.currentIndex()
+        needle = self.file_search.text().casefold().strip()
+        mode = self.processing_mode.currentData()
+        active = self.scope_active()
+        visible = 0
+        self.scope_indices = []
+        statuses_by_path = getattr(self, "file_statuses", {})
         for index in range(self.files.count()):
-            item=self.files.item(index);match=re.match(r'^\[([^\]]+)\]',item.text())
-            status=match.group(1) if match else '待处理'
-            if status.startswith('标签'):status=status[2:]
-            accepted=(group==0 or group==1 and status in PENDING_STATUSES|TAG_PENDING or group==2 and status in done
-                      or group==3 and status=='待人工' or group==4 and status in FAILED_STATUSES|{'失败'})
-            accepted=accepted and (not needle or needle in item.text().casefold())
+            item = self.files.item(index)
+            picture = self.pictures[index] if index < len(self.pictures) else None
+            statuses = statuses_by_path.get(str(picture.path)) if picture else None
+            if statuses is not None:
+                image_status, tag_status = statuses
+                accepted = filter_matches(image_status, tag_status, mode, group)
+                work = needs_work(image_status, tag_status, mode)
+            else:
+                match = re.match(r"^\[([^\]]+)\]", item.text())
+                status = match.group(1) if match else "待处理"
+                if status.startswith("标签"):
+                    status = status[2:]
+                done = {"已替换", "无需替换", "分辨率相同", "未找到来源", "已保存", "无可用标签"}
+                accepted = (group == 0
+                            or group == 1 and status in {"待处理", "未处理"}
+                            or group == 2 and status in done
+                            or group == 3 and status == "待人工"
+                            or group == 4 and status in {"无法访问", "处理失败", "查询失败", "名称冲突", "失败"})
+                work = False
+            accepted = accepted and (not needle or needle in item.text().casefold())
             if item.isHidden() == accepted:
                 item.setHidden(not accepted)
-            visible+=int(accepted)
-        self.file_count.setText(f'{visible} / {self.files.count()} 张' if visible!=self.files.count() else f'{visible} 张')
-        current=self.files.currentItem()
+            visible += int(accepted)
+            if active and accepted and work:
+                self.scope_indices.append(index)
+        self.scope_count = len(self.scope_indices)
+        self.file_count.setText(f"{visible} / {self.files.count()} 张" if visible != self.files.count() else f"{visible} 张")
+        current = self.files.currentItem()
         if not self.task_running() and not self.batch_active and current and current.isHidden():
-            self.files.setCurrentRow(next((i for i in range(self.files.count()) if not self.files.item(i).isHidden()),-1))
+            self.files.setCurrentRow(next((i for i in range(self.files.count()) if not self.files.item(i).isHidden()), -1))
+        self.update_workspace_controls()
 
     def update_workspace_controls(self):
         if self.ui_closed or not hasattr(self,'primary_button'):return
@@ -378,16 +461,24 @@ class WorkspaceController:
         self.mode_holder.setVisible(workspace==0)
         resume=self.selected_resume()
         transition=getattr(self,'task_transition','')
+        scope_active=self.scope_active()
+        scope_count=getattr(self,'scope_count',0)
         self.primary_button.setText('正在暂停…' if transition=='pausing' else '正在停止…' if transition=='stopping' else '正在结束…' if transition=='cancelling' else
-                                    '暂停' if self.batch_active else '导入记录中…' if self.transfer_active else '处理中…' if busy else '继续处理' if resume else '开始处理')
-        self.primary_button.setEnabled(has_root and (not busy or self.batch_active) and not transition)
-        self.stop_button.setVisible(busy or bool(resume and resume[1] in ('paused','running')))
+                                    '暂停' if self.batch_active else '导入记录中…' if self.transfer_active else '处理中…' if busy else
+                                    f'处理筛选结果 ({scope_count})' if scope_active and scope_count else '没有可处理项' if scope_active else
+                                    '继续处理' if resume else '开始处理')
+        self.primary_button.setEnabled(has_root and (not busy or self.batch_active) and not transition
+                                       and (not scope_active or self.batch_active or scope_count > 0))
+        self.stop_button.setVisible(busy or (not scope_active and bool(resume and resume[1] in ('paused','running'))))
         self.stop_button.setText('结束登录等待' if self.active_job_kind=='login' else '中断' if busy and not self.batch_active else '停止')
         self.stop_button.setEnabled(transition not in ('stopping','cancelling'))
         self.finish_login_button.setVisible(self.active_job_kind=='login' and busy)
         self.finish_login_button.setEnabled(self.active_job_kind=='login' and busy and not transition)
-        self.task_hint.setText('来源 ≥80% · 自动核对画面 · 原图始终备份' if not busy else
-                               getattr(self,'transfer_message','') or '当前任务结束前，目录和配置暂时锁定；可暂停或停止当前步骤')
+        if scope_active and not busy:
+            self.task_hint.setText(f'仅处理当前筛选可见的 {scope_count} 张未完成图片')
+        else:
+            self.task_hint.setText('来源 ≥80% · 自动核对画面 · 原图始终备份' if not busy else
+                                   getattr(self,'transfer_message','') or '当前任务结束前，目录和配置暂时锁定；可暂停或停止当前步骤')
         if not busy and not resume and getattr(self,'resume_batches',{}):
             self.task_hint.setText('当前方式与未完成任务不同，将另开任务；原进度保留')
         for key,entry in self.more_actions.items():entry.setEnabled(key=='efficiency' or not busy and (has_root or key=='dedup'))

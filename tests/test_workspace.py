@@ -276,6 +276,75 @@ class WorkspaceTests(unittest.TestCase):
             start.assert_called_once_with(resume=False, fresh=True, tag_only=False)
         self.assertEqual(w.store.unfinished_batch(write_tags=True), batch)
 
+    def test_combined_filter_matches_either_dimension_and_scoped_button(self):
+        self.attach_directory()
+        w = self.window
+        first, second = w.pictures
+        batch = w.store.create_batch(BatchOptions(write_tags=True), [first, second])
+        w.store.write_result(batch, BatchItemResult(first, '处理失败', tag_result={'status': '待人工'}))
+        w.store.write_result(batch, BatchItemResult(second, '无需替换', tag_result={'status': '已保存'}))
+        w.processing_mode.setCurrentIndex(w.processing_mode.findData('combined'))
+        w.refresh_file_statuses()
+        self.assertIn('[处理失败 · 标签待人工]', w.files.item(0).text())
+        w.file_filter.setCurrentIndex(3)
+        self.assertFalse(w.files.item(0).isHidden())
+        self.assertTrue(w.files.item(1).isHidden())
+        self.assertTrue(w.scope_active())
+        self.assertEqual(w.scope_count, 1)
+        self.assertEqual(w.primary_button.text(), '处理筛选结果 (1)')
+        with patch.object(w, 'start_auto') as start:
+            w.primary_button.click()
+        kwargs = start.call_args.kwargs
+        self.assertTrue(kwargs['scoped'])
+        self.assertTrue(kwargs['write_tags'])
+        self.assertEqual([p.path.name for p in kwargs['pictures']], ['one.png'])
+        w.file_filter.setCurrentIndex(4)
+        self.assertFalse(w.files.item(0).isHidden())
+        w.file_filter.setCurrentIndex(2)
+        self.assertTrue(w.files.item(0).isHidden())
+        self.assertFalse(w.files.item(1).isHidden())
+        self.assertEqual(w.scope_count, 0)
+        self.assertEqual(w.primary_button.text(), '没有可处理项')
+        self.assertFalse(w.primary_button.isEnabled())
+
+    def test_scoped_search_and_tag_mode_limit_the_batch(self):
+        self.attach_directory()
+        w = self.window
+        first, second = w.pictures
+        batch = w.store.create_batch(BatchOptions(write_tags=True), [first, second])
+        w.store.write_result(batch, BatchItemResult(first, '处理失败'))
+        w.store.write_result(batch, BatchItemResult(second, '已替换', tag_result={'status': '待人工'}))
+        w.processing_mode.setCurrentIndex(w.processing_mode.findData('tag'))
+        w.refresh_file_statuses()
+        w.file_search.setText('two')
+        self.assertTrue(w.scope_active())
+        self.assertEqual(w.scope_count, 1)
+        with patch.object(w, 'start_auto') as start:
+            w.primary_button.click()
+        kwargs = start.call_args.kwargs
+        self.assertTrue(kwargs['scoped'])
+        self.assertTrue(kwargs['tag_only'])
+        self.assertFalse(kwargs['write_tags'])
+        self.assertEqual([p.path.name for p in kwargs['pictures']], ['two.png'])
+        w.file_search.clear()
+        w.file_filter.setCurrentIndex(0)
+        self.assertFalse(w.scope_active())
+
+    def test_scoped_queue_keeps_full_list_and_filter(self):
+        self.attach_directory()
+        w = self.window
+        first, second = w.pictures
+        w.processing_mode.setCurrentIndex(w.processing_mode.findData('combined'))
+        w.file_filter.setCurrentIndex(3)
+        w.scoped_run = True
+        w.scoped_total = 1
+        w.batch_event({'kind': 'queue', 'batch_id': 'scoped', 'scoped': True,
+                       'items': [BatchItemResult(first, '已替换', tag_result={'status': '待人工'})]})
+        self.assertEqual(w.files.count(), 2)
+        self.assertEqual(len(w.pictures), 2)
+        self.assertEqual(w.file_filter.currentIndex(), 3)
+        self.assertIn('[已替换 · 标签待人工]', w.files.item(0).text())
+
     def test_filters_preserve_picture_mapping_and_tag_progress_is_independent(self):
         self.attach_directory()
         w = self.window
