@@ -6,8 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from PIL import Image
 
-from image_upgrader.saucenao import SauceNAOKeyPool, parse_api_keys
+from image_upgrader.saucenao import SauceNAOKeyPool, parse_api_keys, upload_image
 from image_upgrader.sources import SERVICE, get_api_key, set_api_key
 
 REAL_CLIENT = httpx.Client
@@ -16,6 +17,32 @@ REAL_CLIENT = httpx.Client
 def payload(short=10, long=100, status=0, message="", results=True):
     return {"header": {"status": status, "message": message, "short_remaining": short, "long_remaining": long},
             "results": [{"header": {"similarity": "92.5"}, "data": {"ext_urls": ["https://www.pixiv.net/artworks/123"]}}] if results else []}
+
+
+class UploadImageTests(unittest.TestCase):
+    def test_small_file_is_sent_unchanged(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            path = Path(folder) / "small.png"
+            path.write_bytes(b"small")
+            with upload_image(path, limit=100) as prepared:
+                self.assertEqual(prepared, path)
+            self.assertTrue(path.exists())
+
+    def test_large_file_uses_temporary_jpeg_and_preserves_original(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            path = Path(folder) / "large.png"
+            Image.new("RGB", (800, 600), "red").save(path)
+            original = path.read_bytes()
+            messages = []
+            with upload_image(path, messages.append, limit=10) as prepared:
+                self.assertNotEqual(prepared, path)
+                self.assertEqual(prepared.suffix, ".jpg")
+                self.assertTrue(prepared.is_file())
+                self.assertEqual(path.read_bytes(), original)
+                with Image.open(prepared) as image:
+                    self.assertEqual(image.format, "JPEG")
+            self.assertFalse(prepared.exists())
+        self.assertTrue(any("SauceNAO 上传上限" in message for message in messages))
 
 
 class SauceNAOPoolTests(unittest.TestCase):

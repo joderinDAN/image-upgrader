@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -10,8 +13,39 @@ from typing import Callable
 import httpx
 
 from .core import system_proxy
+from .image_io import normalized_image
 from .sources import SearchResult, platform_for
 from .sauce_browser import BrowserAccessError, SauceBrowserClient
+
+SAUCENAO_UPLOAD_LIMIT = 19 * 1024 * 1024
+
+
+@contextmanager
+def upload_image(path, notify=None, limit=SAUCENAO_UPLOAD_LIMIT):
+    """Keep small originals; resize oversized files into a temporary JPEG copy."""
+    path = Path(path)
+    try:
+        if path.stat().st_size <= limit:
+            yield path
+            return
+    except OSError:
+        yield path
+        return
+    handle, filename = tempfile.mkstemp(prefix=".image_upgrader_sauce_", suffix=".jpg")
+    os.close(handle)
+    temporary = Path(filename)
+    try:
+        chosen = 2048
+        for chosen, quality in ((2048, 90), (1024, 85), (512, 80)):
+            with normalized_image(path, (chosen, chosen)) as image:
+                image.save(temporary, "JPEG", quality=quality)
+            if temporary.stat().st_size <= limit:
+                break
+        if notify:
+            notify(f"图片超过 SauceNAO 上传上限，使用最长边 {chosen} 像素的 JPEG 副本查询；原图不变")
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def certificate_error(exc):
@@ -156,6 +190,12 @@ class SauceNAOKeyPool:
 
     def search(self, path: Path, minimum: float = 70,
                progress: Callable[[str], None] | None = None, interval=0, wait=None) -> SearchOutcome:
+        notify = progress or (lambda message: None)
+        with upload_image(path, notify) as upload_path:
+            return self._search_prepared(upload_path, minimum, progress, interval, wait)
+
+    def _search_prepared(self, path: Path, minimum: float = 70,
+                         progress: Callable[[str], None] | None = None, interval=0, wait=None) -> SearchOutcome:
         notify = progress or (lambda message: None)
         if self.access_denied_until > self.clock():
             return SearchOutcome([], self.access_message, "blocked")
