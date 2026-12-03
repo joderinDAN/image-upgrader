@@ -58,7 +58,8 @@ def build_workspace(w):
     w.more_menu=QMenu(w.more_button);w.more_button.setMenu(w.more_menu);folder_row.addWidget(w.more_button)
     w.more_actions={}
     for key,text,action in (('report','导出处理报告',w.export),('transfer','导入旧目录处理记录',w.import_old_progress),
-                            ('efficiency','效率统计',w.show_efficiency),('cache','清理本目录候选缓存',w.clear_candidate_cache)):
+                            ('dedup','图片查重…',w.open_dedup),('efficiency','效率统计',w.show_efficiency),
+                            ('cache','清理本目录候选缓存',w.clear_candidate_cache)):
         entry=w.more_menu.addAction(text);entry.triggered.connect(action);w.more_actions[key]=entry
     retry_menu=w.more_menu.addMenu('重试')
     w.retry_actions={}
@@ -389,7 +390,7 @@ class WorkspaceController:
                                getattr(self,'transfer_message','') or '当前任务结束前，目录和配置暂时锁定；可暂停或停止当前步骤')
         if not busy and not resume and getattr(self,'resume_batches',{}):
             self.task_hint.setText('当前方式与未完成任务不同，将另开任务；原进度保留')
-        for key,entry in self.more_actions.items():entry.setEnabled(key=='efficiency' or has_root and not busy)
+        for key,entry in self.more_actions.items():entry.setEnabled(key=='efficiency' or not busy and (has_root or key=='dedup'))
         for entry in self.retry_actions.values():entry.setEnabled(has_root and not busy)
         for entry in self.image_actions.values():entry.setEnabled(not busy and self.current_picture() is not None)
         self.manual_buttons['search'].setEnabled(not busy and self.current_picture() is not None)

@@ -5,7 +5,7 @@ import json
 import sqlite3
 import time
 
-from .core import BACKUP_DIR, Picture, inspect_picture, scan
+from .core import BACKUP_DIR, Picture, filesystem_signature, inspect_picture, scan
 from .progress_transfer import import_progress
 
 
@@ -13,27 +13,23 @@ class ScanCancelled(Exception):
     pass
 
 
-def _signature(path):
-    stat = path.stat()
-    return (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_dev, stat.st_ino)
-
-
 def _child_signature(folder, pictures):
     database = folder / BACKUP_DIR / "progress.sqlite3"
     wal = database.with_name(database.name + "-wal")
     try:
-        wal_signature = _signature(wal)
+        wal_signature = filesystem_signature(wal)
     except FileNotFoundError:
         wal_signature = None
     # Opening a WAL database read-only can create an empty WAL without changing records.
     if wal_signature and wal_signature[0] <= 32:
         wal_signature = None
-    manifest = (_signature(database), wal_signature,
+    manifest = (filesystem_signature(database), wal_signature,
                 sorted((str(p.path.relative_to(folder)), p.fingerprint) for p in pictures))
     return hashlib.sha256(json.dumps(manifest).encode()).hexdigest()
 
 
-def scan_with_progress(store, on_skip, cancelled, notify):
+def cached_scan(store, on_skip, cancelled, notify):
+    """Scan with the shared scan_index cache, without importing child-folder records."""
     root, db = store.root, store.connection
     db.execute("""CREATE TABLE IF NOT EXISTS scan_index (
         path TEXT PRIMARY KEY, signature TEXT NOT NULL, width INTEGER, height INTEGER,
@@ -51,14 +47,14 @@ def scan_with_progress(store, on_skip, cancelled, notify):
     def inspect_entry(path):
         nonlocal reused
         relative = str(path.relative_to(root))
-        signature = json.dumps(_signature(path))
+        signature = json.dumps(filesystem_signature(path))
         row = cached.get(relative)
         if row and row[0] == signature:
             seen.add(relative)
             reused += 1
             return Picture(path, *row[1:])
         picture = inspect_picture(path, check=check)
-        if json.dumps(_signature(path)) != signature:
+        if json.dumps(filesystem_signature(path)) != signature:
             raise ValueError("图片在扫描期间发生变化，请重新扫描")
         seen.add(relative)
         changes.append((relative, signature, picture.width, picture.height, picture.format, picture.fingerprint))
@@ -72,12 +68,20 @@ def scan_with_progress(store, on_skip, cancelled, notify):
                 notify(f"已扫描 {len(pictures)} 张：{picture.path}")
                 last_notice = time.monotonic()
     except ScanCancelled:
-        return pictures
+        return pictures, reused
     if cancelled():
-        return pictures
+        return pictures, reused
     with db:
         db.executemany("REPLACE INTO scan_index VALUES (?,?,?,?,?,?)", changes)
         db.executemany("DELETE FROM scan_index WHERE path=?", [(path,) for path in cached.keys() - seen])
+    return pictures, reused
+
+
+def scan_with_progress(store, on_skip, cancelled, notify):
+    pictures, reused = cached_scan(store, on_skip, cancelled, notify)
+    if cancelled():
+        return pictures
+    root, db = store.root, store.connection
 
     # Resolve each directory's marker and its ancestors at most once per scan.
     markers = {root: ()}

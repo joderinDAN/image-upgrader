@@ -573,6 +573,21 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
     def show_efficiency(self):
         dialogs.show_efficiency(self, PROFILES)
 
+    def open_dedup(self):
+        if self.task_running():
+            self.note("请等待当前任务结束后再查重")
+            return
+        from .dedup_ui import DedupDialog
+        try:
+            dialog = DedupDialog(self.root, self)
+        except Exception as exc:
+            self.note("无法打开查重窗口：" + safe_error(exc))
+            return
+        dialog.exec()
+        if (dialog.deleted_count and self.root and dialog.root
+                and Path(dialog.root).resolve() == Path(self.root).resolve()):
+            self.start_scan()
+
     def set_watch(self, enabled):
         if self.watch_service:
             self.watch_service.close();self.watch_service=None

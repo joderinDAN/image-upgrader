@@ -51,6 +51,11 @@ class Candidate:
     fingerprint: str = ""
 
 
+def filesystem_signature(path: Path):
+    stat = path.stat()
+    return (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_dev, stat.st_ino)
+
+
 def fingerprint(path: Path, check=None) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
