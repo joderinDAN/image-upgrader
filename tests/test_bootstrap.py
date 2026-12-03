@@ -208,17 +208,21 @@ class InstallationNetworkTests(unittest.TestCase):
             requirement.write_text('Pillow<1\n',encoding='utf-8')
             self.assertFalse(bootstrap.requirements_satisfied(sys.executable,requirement))
 
-    def test_default_double_click_automatically_falls_back_to_direct_then_mirror(self):
+    def test_default_double_click_prefers_mirror_then_falls_back(self):
         error=lambda:subprocess.CalledProcessError(1,['pip'],output='SSLError SSLEOFError EOF occurred in violation of protocol')
         with patch.object(bootstrap,'pip_version',return_value=(26,2)), \
-                patch.object(bootstrap,'run_install_command',side_effect=[error(),error(),'installed']) as run:
+                patch.object(bootstrap,'run_install_command',side_effect=[error(),error(),error(),'installed']) as run:
             self.assertEqual(bootstrap.install_dependencies(Path('python.exe'),Path('requirements.txt')),(True,'tuna'))
-        self.assertEqual(run.call_count,3)
+        self.assertEqual(run.call_count,4)
         commands=[value.args[0] for value in run.call_args_list]
+        self.assertIn(bootstrap.MIRRORS['tuna'],commands[0])
         self.assertNotIn('--proxy',commands[0])
-        self.assertIn('--proxy',commands[1])
         self.assertNotIn('--index-url',commands[1])
-        self.assertIn(bootstrap.MIRRORS['tuna'],commands[2])
+        self.assertNotIn('--proxy',commands[1])
+        self.assertIn('--proxy',commands[2])
+        self.assertNotIn('--index-url',commands[2])
+        self.assertIn(bootstrap.MIRRORS['tuna'],commands[3])
+        self.assertIn('--proxy',commands[3])
         self.assertTrue(all('--trusted-host' not in command for command in commands))
 
     def test_package_error_does_not_trigger_network_route_switch(self):

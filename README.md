@@ -14,7 +14,7 @@ Windows 桌面程序，用于批量或逐张查找图片原始来源，用同一
 
 1. 安装 64 位 Python 3.10 或更新版本，勾选“Add python.exe to PATH”或启用 Python Launcher。
 2. 将版本 ZIP 解压到可写目录，双击根目录的 **`start.bat`**。首次会创建项目内 `.venv`、安装依赖和 Playwright Chromium，成功后打开程序；后续启动只做本地检查，不再联网安装。
-3. 安装失败会保留控制台信息。网络较慢或遇到 TLS/代理错误时，可改用镜像或临时直连：
+3. 安装失败会保留控制台信息。默认安装会优先经当前网络尝试清华 HTTPS 镜像，不可用时自动回退当前 pip 索引、临时直连、临时直连镜像；也可手动指定线路：
 
 ```powershell
 .\start.bat --repair --mirror tuna

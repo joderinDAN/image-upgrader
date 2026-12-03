@@ -113,7 +113,11 @@ def run_install_command(command, environment):
 def install_dependencies(python, requirements, direct=False, mirror=None):
     profiles = [(direct, mirror)]
     if not direct and mirror is None:
-        profiles += [(True, None), (True, 'tuna')]
+        # Double-click installs used to wait on the configured index first. In
+        # mainland China that is often far slower than the HTTPS mirror, so try
+        # the mirror through the configured network first while keeping the
+        # normal index and direct routes as automatic fallbacks.
+        profiles = [(False, 'tuna'), (False, None), (True, None), (True, 'tuna')]
     for index, (use_direct, use_mirror) in enumerate(profiles):
         environment = installation_environment(use_direct)
         flags = ['--disable-pip-version-check', '--retries', '1', '--timeout', '15']
