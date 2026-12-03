@@ -31,7 +31,6 @@ from .tag_store import TAG_PENDING, TagStore, decode_result, read_lines, sidecar
 from .tagger import TagRunner
 from .tags import TAG_SOURCE_PRIORITY, Tag,TagResult,tag_from_text
 from .efficiency import SharedCache, shared_root
-from .efficiency_ui import RetryDialog
 from .retry import RetrySpec,network_available
 from .review import ReviewDialog
 from .watch import WatchService
@@ -149,6 +148,10 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
         self.review_queue_loaded=False
         self.review_queue_items={}
         self.file_statuses={}
+        self.file_reasons={}
+        self.file_reason_text={}
+        self.filter_status=0
+        self.filter_reason=None
         self.scope_indices=[]
         self.scope_count=0
         self.scoped_run=False
@@ -403,8 +406,9 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
             self.tag_states[path] = item.status
             index = next((i for i, p in enumerate(self.pictures) if p.path == item.picture.path), -1)
             image_status = self.batch_states.get(path, "")
+            image_text = self.file_reason_text.get(path, ("", ""))[0]
+            self.set_file_state(path, image_status, item.status, image_text, item.reason)
             if index >= 0:
-                self.file_statuses[path] = (image_status, item.status)
                 self.files.item(index).setText(self._render_file_text(item.picture, image_status, item.status))
                 if not event.get("combined"):
                     self.files.setCurrentRow(index)
@@ -437,31 +441,39 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
                         self.tag_states[path] = item.status
                         self.batch_states[path] = item.status
                         image_status, tag_status = "", item.status
+                        image_text, tag_text = "", item.reason
                     else:
                         self.batch_states[path] = item.status
                         tag_status = (item.tag_result or {}).get("status", self.tag_states.get(path, ""))
                         if tag_status:
                             self.tag_states[path] = tag_status
                         image_status = item.status
+                        image_text = self._image_reason_text(item)
+                        tag_text = (item.tag_result or {}).get("reason", "")
+                    self.set_file_state(path, image_status, tag_status, image_text, tag_text)
                     if index >= 0:
-                        self.file_statuses[path] = (image_status, tag_status)
                         self.files.item(index).setText(
                             self._render_file_text(item.picture, image_status, tag_status))
                 self.filter_files()
             else:
-                self.file_filter.setCurrentIndex(0);self.file_search.clear()
+                self.set_status_filter(0);self.file_search.clear()
                 self.files.clear()
                 self.pictures = [item.picture for item in event["items"]]
                 self.batch_states = {str(item.picture.path): item.status for item in event["items"]}
                 self.file_statuses = {}
+                self.file_reasons = {}
+                self.file_reason_text = {}
                 for item in event["items"]:
                     path = str(item.picture.path)
                     if event["kind"] == "tag_queue":
                         image_status, tag_status = "", item.status
+                        image_text, tag_text = "", item.reason
                     else:
                         image_status = item.status
                         tag_status = (item.tag_result or {}).get("status", "")
-                    self.file_statuses[path] = (image_status, tag_status)
+                        image_text = self._image_reason_text(item)
+                        tag_text = (item.tag_result or {}).get("reason", "")
+                    self.set_file_state(path, image_status, tag_status, image_text, tag_text)
                     self.files.addItem(self._render_file_text(item.picture, image_status, tag_status))
                 self.progress.setMaximum(max(1, len(self.pictures)))
                 self.filter_files()
@@ -472,8 +484,10 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
             tag_status = (item.tag_result or {}).get("status", self.tag_states.get(path, ""))
             if tag_status:
                 self.tag_states[path] = tag_status
+            image_text = self._image_reason_text(item)
+            tag_text = (item.tag_result or {}).get("reason", self.file_reason_text.get(path, ("", ""))[1])
+            self.set_file_state(path, item.status, tag_status, image_text, tag_text)
             if index >= 0:
-                self.file_statuses[path] = (item.status, tag_status)
                 self.files.setCurrentRow(index)
                 self.files.item(index).setText(
                     self._render_file_text(item.picture, item.status, tag_status))
@@ -605,20 +619,6 @@ class Window(HydrusController,WorkspaceController,QMainWindow):
             self.queue_hydrus([synced])
         ReviewDialog(list(items),action,self,tag_mode,self.review_tag_lines if tag_mode else None).exec()
         self.start_scan()
-
-    def retry_by_reason(self):
-        if not self.root or self.task_running():
-            return
-        self.store.backfill_retries()
-        dialog=RetryDialog(self.store,self)
-        if dialog.exec()==QDialog.DialogCode.Accepted:
-            spec=dialog.spec();mode=dialog.mode.currentData()
-            paths=self.store.retry_paths(spec,mode)
-            if paths:
-                self.automation_hold=False
-                self.start_auto(retry=spec,tag_only=mode=='tag',pictures=paths)
-            else:
-                self.note('没有符合所选原因的失败项')
 
     def show_efficiency(self):
         dialogs.show_efficiency(self, PROFILES)

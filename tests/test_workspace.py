@@ -286,7 +286,7 @@ class WorkspaceTests(unittest.TestCase):
         w.processing_mode.setCurrentIndex(w.processing_mode.findData('combined'))
         w.refresh_file_statuses()
         self.assertIn('[处理失败 · 标签待人工]', w.files.item(0).text())
-        w.file_filter.setCurrentIndex(3)
+        w.set_status_filter(3)
         self.assertFalse(w.files.item(0).isHidden())
         self.assertTrue(w.files.item(1).isHidden())
         self.assertTrue(w.scope_active())
@@ -298,9 +298,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(kwargs['scoped'])
         self.assertTrue(kwargs['write_tags'])
         self.assertEqual([p.path.name for p in kwargs['pictures']], ['one.png'])
-        w.file_filter.setCurrentIndex(4)
+        w.set_status_filter(4)
         self.assertFalse(w.files.item(0).isHidden())
-        w.file_filter.setCurrentIndex(2)
+        w.set_status_filter(2)
         self.assertTrue(w.files.item(0).isHidden())
         self.assertFalse(w.files.item(1).isHidden())
         self.assertEqual(w.scope_count, 0)
@@ -327,22 +327,76 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(kwargs['write_tags'])
         self.assertEqual([p.path.name for p in kwargs['pictures']], ['two.png'])
         w.file_search.clear()
-        w.file_filter.setCurrentIndex(0)
+        w.set_status_filter(0)
         self.assertFalse(w.scope_active())
+
+    def test_reason_submenu_filters_image_and_tag_groups(self):
+        self.attach_directory()
+        w = self.window
+        first, second = w.pictures
+        batch = w.store.create_batch(BatchOptions(write_tags=True), [first, second])
+        w.store.write_result(batch, BatchItemResult(
+            first, '待人工', reason='存在多个不同画面组，无法明确对应图片',
+            tag_result={'status': '已保存'}))
+        w.store.write_result(batch, BatchItemResult(
+            second, '无需替换', tag_result={'status': '待人工', 'reason': '标签来源画面未匹配'}))
+        w.processing_mode.setCurrentIndex(w.processing_mode.findData('combined'))
+        w.refresh_file_statuses()
+
+        def submenu(title):
+            for action in w.filter_menu.actions():
+                if action.text() == title and action.menu():
+                    return action.menu()
+            raise AssertionError(title)
+
+        def action(title, prefix):
+            return next(item for item in submenu(title).actions()
+                        if item.text().startswith(prefix))
+
+        manual = submenu('待人工')
+        labels = [item.text() for item in manual.actions()]
+        self.assertTrue(any(label.startswith('图片：多个画面组 (1)') for label in labels), labels)
+        self.assertTrue(any(label.startswith('标签：画面未匹配 (1)') for label in labels), labels)
+
+        action('待人工', '图片：多个画面组').trigger()
+        self.assertEqual(w.filter_status, 3)
+        self.assertEqual(w.filter_reason, ('image', 'multiple_groups'))
+        self.assertFalse(w.files.item(0).isHidden())
+        self.assertTrue(w.files.item(1).isHidden())
+        self.assertEqual(w.scope_count, 1)
+        self.assertIn('图片：多个画面组', w.filter_button.text())
+
+        action('待人工', '标签：画面未匹配').trigger()
+        self.assertEqual(w.filter_reason, ('tag', 'tag_mismatch'))
+        self.assertTrue(w.files.item(0).isHidden())
+        self.assertFalse(w.files.item(1).isHidden())
+        self.assertEqual(w.scope_count, 1)
+
+        action('待人工', '全部待人工').trigger()
+        self.assertIsNone(w.filter_reason)
+        self.assertFalse(w.files.item(0).isHidden())
+        self.assertFalse(w.files.item(1).isHidden())
+
+        action('待人工', '图片：多个画面组').trigger()
+        w.processing_mode.setCurrentIndex(w.processing_mode.findData('tag'))
+        self.assertIsNone(w.filter_reason)
+        self.assertEqual(w.filter_status, 3)
+        self.assertTrue(w.files.item(0).isHidden())
+        self.assertFalse(w.files.item(1).isHidden())
 
     def test_scoped_queue_keeps_full_list_and_filter(self):
         self.attach_directory()
         w = self.window
         first, second = w.pictures
         w.processing_mode.setCurrentIndex(w.processing_mode.findData('combined'))
-        w.file_filter.setCurrentIndex(3)
+        w.set_status_filter(3)
         w.scoped_run = True
         w.scoped_total = 1
         w.batch_event({'kind': 'queue', 'batch_id': 'scoped', 'scoped': True,
                        'items': [BatchItemResult(first, '已替换', tag_result={'status': '待人工'})]})
         self.assertEqual(w.files.count(), 2)
         self.assertEqual(len(w.pictures), 2)
-        self.assertEqual(w.file_filter.currentIndex(), 3)
+        self.assertEqual(w.status_filter(), 3)
         self.assertIn('[已替换 · 标签待人工]', w.files.item(0).text())
 
     def test_filters_preserve_picture_mapping_and_tag_progress_is_independent(self):
@@ -353,15 +407,15 @@ class WorkspaceTests(unittest.TestCase):
         w.store.write_result(batch, BatchItemResult(w.pictures[1], '分辨率相同'))
         w.store.record(TagResult(w.pictures[0], status='已保存'))
         w.refresh_file_statuses()
-        w.file_filter.setCurrentIndex(2)
+        w.set_status_filter(2)
         self.assertTrue(w.files.item(0).isHidden())
         self.assertEqual(w.current_picture().path.name, 'two.png')
-        w.file_filter.setCurrentIndex(4)
+        w.set_status_filter(4)
         self.assertEqual(w.current_picture().path.name, 'one.png')
         w.file_search.setText('does-not-exist')
         self.assertIsNone(w.current_picture())
         w.file_search.clear()
-        w.file_filter.setCurrentIndex(0)
+        w.set_status_filter(0)
         w.processing_mode.setCurrentIndex(w.processing_mode.findData('tag'))
         self.assertIn('[标签已保存]', w.files.item(0).text())
         self.assertIn('[标签未处理]', w.files.item(1).text())

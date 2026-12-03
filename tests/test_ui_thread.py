@@ -48,8 +48,8 @@ class WindowThreadTests(unittest.TestCase):
                     self.assertEqual(window.files.count(), count)
                     self.assertEqual(len(window.pictures), count)
                 self.assertIn("added.png", " ".join(window.files.item(i).text() for i in range(2)))
-                self.assertEqual(set(window.retry_actions), {"reason"})
-                self.assertIn("按失败原因", window.retry_actions["reason"].text())
+                self.assertFalse(hasattr(window, "retry_actions"))
+                self.assertTrue(window.filter_button.isEnabled())
             finally:
                 window.close()
 

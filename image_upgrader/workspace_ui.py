@@ -4,14 +4,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from collections import Counter
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (QAbstractItemView,QCheckBox,QComboBox,QDialog,QFrame,
     QHBoxLayout,QHeaderView,QLabel,QLineEdit,QListWidget,QMenu,QProgressBar,QPushButton,
     QSizePolicy,QSplitter,QTabBar,QTabWidget,QTableWidget,QTableWidgetItem,QTextEdit,QToolButton,
     QVBoxLayout,QWidget)
 
 from .batch_store import BatchStore
-from .scope import filter_matches, needs_work
+from .reason import (FAILURE_ORDER, IMAGE_ORDER, REASON_LABELS, TAG_ORDER,
+                     image_reason_group, reason_matches, tag_reason_group)
+from .scope import filter_matches, image_category, needs_work, tag_category
 from .sources import LOGIN_URLS
 from .tag_store import TagStore, decode_result
 from .theme import WindowTheme
@@ -62,10 +67,6 @@ def build_workspace(w):
                             ('dedup','图片查重…',w.open_dedup),('efficiency','效率统计',w.show_efficiency),
                             ('cache','清理本目录候选缓存',w.clear_candidate_cache)):
         entry=w.more_menu.addAction(text);entry.triggered.connect(action);w.more_actions[key]=entry
-    retry_menu=w.more_menu.addMenu('重试')
-    w.retry_actions={}
-    for key,text,action in (('reason','按失败原因与站点筛选…',w.retry_by_reason),):
-        entry=retry_menu.addAction(text);entry.triggered.connect(action);w.retry_actions[key]=entry
     layout.addLayout(folder_row)
 
     w.task_toolbar=QWidget();row=QHBoxLayout(w.task_toolbar);row.setContentsMargins(0,0,0,0)
@@ -108,15 +109,19 @@ def build_workspace(w):
     library,left=card();library.setMinimumWidth(210);library.setMaximumWidth(340)
     library_title=QHBoxLayout();library_title.addWidget(QLabel('图片列表'));library_title.addStretch()
     w.file_count=QLabel('0 张');w.file_count.setObjectName('muted');library_title.addWidget(w.file_count);left.addLayout(library_title)
-    w.file_filter=QComboBox();w.file_filter.addItems(['全部图片','待处理','已完成','待人工','失败'])
+    w.filter_button=QToolButton();w.filter_button.setText('筛选：全部图片')
+    w.filter_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    w.filter_menu=QMenu(w.filter_button);w.filter_menu.setToolTipsVisible(True)
+    w.filter_button.setMenu(w.filter_menu)
+    w.filter_menu.aboutToShow.connect(w.rebuild_filter_menu)
     w.file_search=QLineEdit();w.file_search.setPlaceholderText('筛选文件名')
-    left.addWidget(w.file_filter);left.addWidget(w.file_search)
+    left.addWidget(w.filter_button);left.addWidget(w.file_search)
     w.files=QListWidget();w.files.setTextElideMode(Qt.TextElideMode.ElideMiddle);left.addWidget(w.files,1)
     w.files.setUniformItemSizes(True)
     w.files.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     w.files.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     splitter.addWidget(library)
-    w.manual_controls.extend([w.file_filter,w.file_search])
+    w.manual_controls.extend([w.filter_button,w.file_search])
 
     preview,center=card()
     title_row=QHBoxLayout();w.picture_heading=QLabel('选择图片，查看本地与候选对比');title_row.addWidget(w.picture_heading,1)
@@ -177,7 +182,7 @@ def build_workspace(w):
     w.files.currentRowChanged.connect(w.select_picture)
     w.sources.currentRowChanged.connect(w.select_source);w.options.currentRowChanged.connect(w.select_candidate)
     w.manual.textChanged.connect(w.update_workspace_controls)
-    w.file_filter.currentIndexChanged.connect(w.filter_files);w.file_search.textChanged.connect(w.filter_files)
+    w.file_search.textChanged.connect(w.filter_files)
     w.workspaces.currentChanged.connect(w.workspace_changed);w.review_kind.currentIndexChanged.connect(w.reload_review_queue)
     w.processing_mode.currentIndexChanged.connect(w.processing_mode_changed)
     w.log_toggle.toggled.connect(w.toggle_run_details)
@@ -212,7 +217,7 @@ def build_settings(w):
     w.retry_network=QCheckBox('自动重试网络失败');w.retry_network.toggled.connect(w.set_network_retry);box.addWidget(w.retry_network)
     w.retry_network.setToolTip('网络可用且到期后最多再试3轮；验证、权限和限流不自动重复请求')
     w.retry_site=QCheckBox('登录结束后，仅重试对应站点的登录/访问失败项');box.addWidget(w.retry_site)
-    hint=QLabel('自动功能默认关闭。失败原因筛选、报告和效率统计位于主界面的“更多”菜单。')
+    hint=QLabel('自动功能默认关闭。待人工/失败原因筛选在左侧筛选按钮；报告和效率统计位于主界面的“更多”菜单。')
     hint.setWordWrap(True);box.addWidget(hint);box.addStretch();w.settings_tabs.addTab(automation,'监控与重试')
     maintenance=QWidget();box=QVBoxLayout(maintenance)
     for text,action in (('导入旧目录处理记录',w.import_old_progress),('导出处理报告',w.export),
@@ -266,7 +271,7 @@ class WorkspaceController:
         self.files.clear();self.pictures=[item.picture for item in items]
         self.review_queue_items={str(item.picture.path):item for item in items}
         for item in items:self.files.addItem(f'[待人工] {item.picture.path.relative_to(self.root)}')
-        self.file_filter.setCurrentIndex(0);self.filter_files()
+        self.set_status_filter(0);self.filter_files()
         self.review_hint.setText(f'待人工 {len(items)} 项 · 确认后自动进入下一项')
         self.review_button.setEnabled(bool(items))
         self.details.setCurrentIndex(1 if self.review_kind.currentIndex()==1 else 0)
@@ -341,11 +346,21 @@ class WorkspaceController:
         if self.workspaces.currentIndex()==2 and self.root:self.reload_review_queue()
         self.dispatch_hydrus_pending()
 
-    def _tag_status(self, picture, item, tags):
-        if tags is None:
+    def _image_reason_text(self, item):
+        if item is None:
             return ""
+        text = item.reason or ""
+        errors = [value for value in (item.source_errors or []) if value]
+        if errors:
+            text = (text + "；" if text else "") + "；".join(errors)
+        return text
+
+    def _tag_info(self, picture, item, tags):
+        if tags is None:
+            return "", ""
         if item is not None and item.tag_result:
-            return (item.tag_result or {}).get("status", "未处理")
+            data = item.tag_result or {}
+            return data.get("status", "未处理"), data.get("reason", "")
         expected = item.after_fingerprint if item is not None and item.status == "已替换" else picture.fingerprint
         paths = [picture.path]
         if item is not None and item.current_path and Path(item.current_path) != picture.path:
@@ -353,8 +368,8 @@ class WorkspaceController:
         for path in paths:
             saved = tags.result(path)
             if saved and saved.picture.fingerprint == expected:
-                return saved.status
-        return "未处理"
+                return saved.status, saved.reason
+        return "未处理", ""
 
     def _render_file_text(self, picture, image_status, tag_status):
         mode = self.processing_mode.currentData()
@@ -367,6 +382,20 @@ class WorkspaceController:
         return (f"[{label}] {picture.path.relative_to(self.root)}  "
                 f"{picture.width}×{picture.height} {picture.format}")
 
+    def set_file_state(self, path, image_status, tag_status, image_text="", tag_text=""):
+        self.file_statuses[path] = (image_status, tag_status)
+        self.file_reasons[path] = (image_reason_group(image_status, image_text),
+                                   tag_reason_group(tag_status, tag_text))
+        self.file_reason_text[path] = (image_text, tag_text)
+
+    def _active_dimensions(self):
+        mode = self.processing_mode.currentData()
+        if mode == "image":
+            return ("image",)
+        if mode == "tag":
+            return ("tag",)
+        return ("image", "tag")
+
     def refresh_file_statuses(self):
         """Rebuild image/tag states and list labels without rescanning."""
         if not self.root or not self.store or self.review_queue_loaded:
@@ -374,44 +403,153 @@ class WorkspaceController:
         mode = self.processing_mode.currentData()
         tags = TagStore(self.root) if mode in ("tag", "combined") else None
         self.file_statuses = {}
+        self.file_reasons = {}
+        self.file_reason_text = {}
         try:
             for index, picture in enumerate(self.pictures):
                 if index >= self.files.count():
                     break
                 item = self.store.result_for(picture) if isinstance(self.store, BatchStore) else None
                 if mode == "tag":
-                    image_status = ""
+                    image_status, image_text = "", ""
                 elif item is not None:
-                    image_status = item.status
+                    image_status, image_text = item.status, self._image_reason_text(item)
                 else:
                     old = self.store.get(picture.path)
                     image_status = old[1] if old and old[0] == picture.fingerprint else "待处理"
-                tag_status = self._tag_status(picture, item, tags)
-                self.file_statuses[str(picture.path)] = (image_status, tag_status)
+                    image_text = ""
+                tag_status, tag_text = self._tag_info(picture, item, tags)
+                path = str(picture.path)
+                self.set_file_state(path, image_status, tag_status, image_text, tag_text)
                 self.files.item(index).setText(self._render_file_text(picture, image_status, tag_status))
                 self.files.item(index).setToolTip(str(picture.path))
         finally:
             if tags:
                 tags.close()
+        self.rebuild_filter_menu()
         self.filter_files()
+
+    def status_filter(self):
+        return self.filter_status
+
+    def set_status_filter(self, index, reason=None):
+        self.filter_status = index
+        self.filter_reason = reason if index in (3, 4) else None
+        if self.filter_reason and self.filter_reason[0] not in self._active_dimensions():
+            self.filter_reason = None
+        self.rebuild_filter_menu()
+        self.filter_files()
+
+    def _update_filter_button(self):
+        labels = {0: "全部图片", 1: "待处理", 2: "已完成", 3: "待人工", 4: "失败"}
+        text = "筛选：" + labels.get(self.filter_status, "全部图片")
+        if self.filter_reason:
+            dimension, key = self.filter_reason
+            text += f" · {'图片' if dimension == 'image' else '标签'}：{REASON_LABELS.get(key, key)}"
+        self.filter_button.setText(text)
+
+    def _reason_counts(self, status):
+        counts = Counter()
+        examples = {}
+        target = "manual" if status == 3 else "failed"
+        dimensions = self._active_dimensions()
+        for picture in self.pictures:
+            path = str(picture.path)
+            statuses = self.file_statuses.get(path)
+            if not statuses:
+                continue
+            image_status, tag_status = statuses
+            groups = self.file_reasons.get(path, ("", ""))
+            texts = self.file_reason_text.get(path, ("", ""))
+            if "image" in dimensions and image_category(image_status) == target:
+                key = groups[0] or "other"
+                counts[("image", key)] += 1
+                if texts[0]:
+                    examples.setdefault(("image", key), [])
+                    if texts[0] not in examples[("image", key)]:
+                        examples[("image", key)].append(texts[0])
+            if "tag" in dimensions and tag_category(tag_status) == target:
+                key = groups[1] or "other"
+                counts[("tag", key)] += 1
+                if texts[1]:
+                    examples.setdefault(("tag", key), [])
+                    if texts[1] not in examples[("tag", key)]:
+                        examples[("tag", key)].append(texts[1])
+        return counts, examples
+
+    def rebuild_filter_menu(self):
+        if not hasattr(self, "filter_menu"):
+            return
+        counts_by_status = {3: self._reason_counts(3), 4: self._reason_counts(4)}
+        cleared = False
+        if (self.filter_reason is not None
+                and self.filter_reason not in counts_by_status.get(self.filter_status, ({}, {}))[0]):
+            self.filter_reason = None
+            cleared = True
+        menu = self.filter_menu
+        menu.clear()
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+
+        def add_action(parent, text, status, reason=None, tooltip=""):
+            action = parent.addAction(text)
+            action.setCheckable(True)
+            action.setData((status, reason))
+            if tooltip:
+                action.setToolTip(tooltip)
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, value=action: self.set_status_filter(*value.data()))
+            action.setChecked(self.filter_status == status and self.filter_reason == reason)
+            return action
+
+        add_action(menu, "全部图片", 0)
+        add_action(menu, "待处理", 1)
+        add_action(menu, "已完成", 2)
+        for status, title, all_text in ((3, "待人工", "全部待人工"), (4, "失败", "全部失败")):
+            submenu = menu.addMenu(title)
+            submenu.setToolTipsVisible(True)
+            add_action(submenu, all_text, status)
+            submenu.addSeparator()
+            counts, examples = counts_by_status[status]
+            ordered = []
+            for dimension in ("image", "tag"):
+                if dimension not in self._active_dimensions():
+                    continue
+                order = (IMAGE_ORDER if status == 3 else FAILURE_ORDER) if dimension == "image" else (TAG_ORDER if status == 3 else FAILURE_ORDER)
+                for key in order:
+                    if (dimension, key) in counts and (dimension, key) not in ordered:
+                        ordered.append((dimension, key))
+            for pair in counts:
+                if pair not in ordered:
+                    ordered.append(pair)
+            for dimension, key in ordered:
+                prefix = "图片" if dimension == "image" else "标签"
+                label = f"{prefix}：{REASON_LABELS.get(key, key)} ({counts[(dimension, key)]})"
+                tooltip = "原原因：" + "\n".join(examples.get((dimension, key), [])[:3])
+                add_action(submenu, label, status, (dimension, key), tooltip)
+        self._update_filter_button()
+        if cleared:
+            self.filter_files()
 
     def scope_active(self):
         return (self.workspaces.currentIndex() == 0
                 and not getattr(self, "review_queue_loaded", False)
-                and (self.file_filter.currentIndex() != 0 or bool(self.file_search.text().strip())))
+                and (self.filter_status != 0 or self.filter_reason is not None
+                     or bool(self.file_search.text().strip())))
 
     def scoped_pictures(self):
         return [self.pictures[index] for index in getattr(self, "scope_indices", [])
                 if index < len(self.pictures)]
 
     def filter_files(self):
-        group = self.file_filter.currentIndex()
+        group = self.filter_status
         needle = self.file_search.text().casefold().strip()
         mode = self.processing_mode.currentData()
         active = self.scope_active()
         visible = 0
         self.scope_indices = []
         statuses_by_path = getattr(self, "file_statuses", {})
+        reasons_by_path = getattr(self, "file_reasons", {})
         for index in range(self.files.count()):
             item = self.files.item(index)
             picture = self.pictures[index] if index < len(self.pictures) else None
@@ -420,6 +558,11 @@ class WorkspaceController:
                 image_status, tag_status = statuses
                 accepted = filter_matches(image_status, tag_status, mode, group)
                 work = needs_work(image_status, tag_status, mode)
+                if accepted and self.filter_reason:
+                    dimension, key = self.filter_reason
+                    image_reason, tag_reason = reasons_by_path.get(str(picture.path), ("", ""))
+                    accepted = reason_matches(dimension, key, image_status, tag_status,
+                                              image_reason, tag_reason)
             else:
                 match = re.match(r"^\[([^\]]+)\]", item.text())
                 status = match.group(1) if match else "待处理"
@@ -482,7 +625,6 @@ class WorkspaceController:
         if not busy and not resume and getattr(self,'resume_batches',{}):
             self.task_hint.setText('当前方式与未完成任务不同，将另开任务；原进度保留')
         for key,entry in self.more_actions.items():entry.setEnabled(key=='efficiency' or not busy and (has_root or key=='dedup'))
-        for entry in self.retry_actions.values():entry.setEnabled(has_root and not busy)
         for entry in self.image_actions.values():entry.setEnabled(not busy and self.current_picture() is not None)
         self.manual_buttons['search'].setEnabled(not busy and self.current_picture() is not None)
         self.manual_buttons['fetch'].setEnabled(not busy and self.current_picture() is not None and bool(self.selected_url()))
